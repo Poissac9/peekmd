@@ -103,6 +103,9 @@ pub struct Preview {
     /// set by an image's right-click handler, read by the preview's (which runs after it)
     pending_image: Option<String>,
     outline_hover: bool,
+    /// closes the outline card a moment after the mouse leaves (crossing its edge or a gap
+    /// between dashes must not make it blink)
+    outline_close: Option<gpui::Task<()>>,
     /// the floating outline on the right edge
     pub show_outline: bool,
 }
@@ -156,6 +159,7 @@ impl Preview {
             menu: None,
             pending_image: None,
             outline_hover: false,
+            outline_close: None,
             show_outline: true,
         }
     }
@@ -579,6 +583,29 @@ impl Preview {
 
     // ------------------------------------------------------------ floating outline
 
+    fn set_outline_hover(&mut self, hovered: bool, cx: &mut Context<Self>) {
+        if hovered {
+            self.outline_close = None;
+            if !self.outline_hover {
+                self.outline_hover = true;
+                cx.notify();
+            }
+            return;
+        }
+        if !self.outline_hover || self.outline_close.is_some() {
+            return;
+        }
+        self.outline_close = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(180)).await;
+            this.update(cx, |p, cx| {
+                p.outline_close = None;
+                p.outline_hover = false;
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
     /// Dashes on the right edge, one per heading (the current section in the accent colour);
     /// hovering them opens the outline card, and a click jumps to the heading.
     fn render_outline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -601,7 +628,6 @@ impl Preview {
         } else {
             let mut panel = div()
                 .id("outline-panel")
-                .occlude()
                 .w(px(280.))
                 .max_h(px((f32::from(self.list.viewport_bounds().size.height) * 0.7).max(200.)))
                 .overflow_y_scroll()
@@ -659,10 +685,10 @@ impl Preview {
                 .child(
                     div()
                         .id("outline")
-                        .on_hover(cx.listener(|p, h: &bool, _, cx| {
-                            p.outline_hover = *h;
-                            cx.notify();
-                        }))
+                        // one hitbox for rail and card: blocks the text behind it, and nothing
+                        // inside it can take the hover away
+                        .occlude()
+                        .on_hover(cx.listener(|p, h: &bool, _, cx| p.set_outline_hover(*h, cx)))
                         .child(body),
                 )
                 .into_any_element(),

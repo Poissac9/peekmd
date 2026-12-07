@@ -116,6 +116,8 @@ fn fuzzy(hay: &str, needle: &str) -> bool {
 
 pub struct Tab {
     pub editor: Entity<Editor>,
+    /// view picked for this tab; untitled tabs start in the editor so typing works at once
+    view: Option<PreviewMode>,
     pub preview: Option<Entity<Preview>>,
     md_task: Option<Task<()>>,
     /// a parse is running on the background pool; edits meanwhile set `md_dirty` instead of
@@ -287,7 +289,12 @@ impl Workspace {
 
     /// Show the active file in the view it was last read in (viewer, split or editor).
     fn apply_file_view(&mut self, cx: &mut Context<Self>) {
-        let path = self.tabs.get(self.active).and_then(|t| t.editor.read(cx).doc.path.clone());
+        let Some(tab) = self.tabs.get(self.active) else { return };
+        if let Some(v) = tab.view {
+            self.view = v;
+            return;
+        }
+        let path = tab.editor.read(cx).doc.path.clone();
         if let Some(p) = path {
             if let Some((_, v)) = self.session.file_views.iter().find(|(q, _)| same_path(q, &p)) {
                 self.view = *v;
@@ -377,6 +384,7 @@ impl Workspace {
         let cfg = self.editor_config();
         let theme = self.theme.clone();
         let base_dir = doc.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
+        let untitled = doc.path.is_none();
         let editor = cx.new(|cx| Editor::new(doc, cfg, theme.clone(), cx));
         let mut subs = vec![cx.subscribe_in(&editor, window, Self::on_editor_event)];
         let preview = if editor.read(cx).lang == Lang::Markdown {
@@ -407,6 +415,7 @@ impl Workspace {
         }
         self.tabs.push(Tab {
             editor,
+            view: if untitled { Some(PreviewMode::Editor) } else { None },
             preview,
             md_task: None,
             md_running: false,
@@ -418,6 +427,7 @@ impl Workspace {
         });
         let ix = self.tabs.len() - 1;
         self.active = ix;
+        self.apply_file_view(cx);
         self.schedule_md(ix, Duration::ZERO, cx);
         cx.notify();
         ix
@@ -433,6 +443,13 @@ impl Workspace {
 
     pub fn active_editor(&self) -> Option<&Entity<Editor>> {
         self.tabs.get(self.active).map(|t| &t.editor)
+    }
+
+    /// An untitled tab in the editor with the caret ready, so typing works at once.
+    fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.add_tab(Document::empty(), window, cx);
+        self.focus_editor(window, cx);
+        cx.notify();
     }
 
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
@@ -583,6 +600,7 @@ impl Workspace {
         if ix < self.active || self.active >= self.tabs.len() {
             self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
         }
+        self.apply_file_view(cx);
         self.focus_editor(window, cx);
         self.save_session(cx);
         cx.notify();
@@ -1397,6 +1415,9 @@ impl Workspace {
         if let Some(p) = self.active_path(cx) {
             self.session.remember_view(p, v);
         }
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.view = Some(v);
+        }
         self.save_session(cx);
         self.focus_editor(window, cx);
         cx.notify();
@@ -1546,10 +1567,7 @@ impl Workspace {
                     })),
             )
             .child(tabs)
-            .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                this.add_tab(Document::empty(), window, cx);
-                this.focus_editor(window, cx);
-            })))
+            .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
             .child(div().id("drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
             .when(self.is_markdown_tab(cx), |d| d.child(self.view_segment(cx)))
             .child(self.icon_button("tb-search", "search", self.find_open).on_click(|_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(Find), cx)))
@@ -1681,10 +1699,7 @@ impl Workspace {
             }
         };
         let entries = vec![
-            crate::menu::item("plus", "New tab", "Ctrl+N", true, act(|this, _, window, cx| {
-                this.add_tab(Document::empty(), window, cx);
-                this.focus_editor(window, cx);
-            })),
+            crate::menu::item("plus", "New tab", "Ctrl+N", true, act(|this, _, window, cx| this.new_tab(window, cx))),
             crate::menu::item("x", "Close tab", "Ctrl+W", true, act(|this, ix, window, cx| this.close_tab(ix, window, cx))),
             crate::menu::Entry::Separator,
             crate::menu::item("tabs-x", "Close other tabs", "", n > 1, act(|this, ix, window, cx| this.close_other_tabs(ix, window, cx))),
@@ -2259,7 +2274,14 @@ impl Render for Workspace {
                 });
             }
         }
-        if !self.focus.contains_focused(window, cx) && self.overlay == Overlay::None {
+        // the active tab's visible editor or viewer may hold focus before it is first drawn
+        // (a new tab): `contains_focused` only knows the previous frame
+        let md = self.is_markdown_tab(cx);
+        let pane_focused = self.tabs.get(self.active).is_some_and(|t| {
+            (t.editor.read(cx).focus.is_focused(window) && !(md && self.view == PreviewMode::Preview))
+                || t.preview.as_ref().is_some_and(|p| p.read(cx).focus.is_focused(window) && self.view != PreviewMode::Editor)
+        });
+        if !pane_focused && !self.focus.contains_focused(window, cx) && self.overlay == Overlay::None {
             // focus was on something no longer drawn (e.g. the editor after switching to the
             // viewer): take it back so keyboard shortcuts keep working
             window.focus(&self.focus);
@@ -2275,10 +2297,7 @@ impl Render for Workspace {
             .bg(t.window_bg)
             .text_color(t.text)
             .font_family(SharedString::from(self.settings.ui_font_family.clone()))
-            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
-                this.add_tab(Document::empty(), window, cx);
-                this.focus_editor(window, cx);
-            }))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|_, _: &OpenFile, window, cx| {
                 let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
                 cx.spawn_in(window, async move |this, cx| {

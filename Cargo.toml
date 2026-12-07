@@ -1,0 +1,73 @@
+[workspace]
+resolver = "3"
+members = ["crates/peekmd-core", "tools/peekbench"]
+exclude = ["vendor/gpui", "spike"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+rust-version = "1.88"
+
+[workspace.dependencies]
+peekmd-core = { path = "crates/peekmd-core" }
+peekmd-md = { path = "crates/peekmd-md" }
+peekmd-win = { path = "crates/peekmd-win" }
+ropey = { version = "1.6", default-features = false, features = ["simd", "cr_lines"] }
+memmap2 = "0.9"
+memchr = "2"
+encoding_rs = "0.8"
+chardetng = "1"
+regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
+parking_lot = "0.12"
+crossbeam-channel = "0.5"
+pulldown-cmark = { version = "0.13", default-features = false }
+smallvec = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
+notify = { version = "8", default-features = false }
+mimalloc = { version = "0.1", default-features = false }
+windows = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Pipes",
+    "Win32_System_Threading",
+    "Win32_System_IO",
+    "Win32_System_ProcessStatus",
+    "Win32_UI_Shell",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+] }
+windows-registry = "0.5"
+gpui = { version = "0.2.2", default-features = false, features = ["windows-manifest"] }
+proptest = { version = "1", default-features = false, features = ["std"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 2
+debug = false
+
+[profile.release]
+opt-level = 3
+lto = "fat"
+codegen-units = 1
+panic = "abort"
+strip = true
+debug = false
+
+# Fast iteration on optimized builds (like rustyfiles): no LTO, incremental.
+#   cargo build --profile fast -p peekmd-app
+[profile.fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+
+[patch.crates-io]
+# Upstream gpui 0.2.2 with two startup patches (see vendor/gpui/PEEKMD_PATCHES.md).
+gpui = { path = "vendor/gpui" }

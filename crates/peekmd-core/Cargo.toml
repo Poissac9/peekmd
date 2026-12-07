@@ -1,0 +1,20 @@
+[package]
+name = "peekmd-core"
+description = "PeekMD core: text buffer (rope + mmap), encodings, line index, search, highlighting. UI-free."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+ropey.workspace = true
+memmap2.workspace = true
+memchr.workspace = true
+encoding_rs.workspace = true
+chardetng.workspace = true
+regex.workspace = true
+parking_lot.workspace = true
+smallvec.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true

@@ -1,14 +1,41 @@
-# Vendored gpui 0.2.2 (crates.io) — PeekMD patches
+# Vendored gpui 0.2.2 (crates.io): PeekMD patches
 
-Upstream: https://crates.io/crates/gpui/0.2.2 (Zed Industries, Apache-2.0).
-Vendored with `[patch.crates-io]` so these startup fixes apply. Every change is marked
-`PeekMD patch` in the source.
+Upstream: https://crates.io/crates/gpui/0.2.2 (Zed Industries, Apache-2.0). It is vendored
+through `[patch.crates-io]` in the root `Cargo.toml` so the startup fixes below apply. Every
+change is marked `PeekMD patch` in the source. Only the Windows platform layer is touched.
 
-1. `src/platform/windows/directx_devices.rs` — create the D3D11 device **once**. Upstream probed
-   each adapter with a throwaway `D3D11CreateDevice` and then created the real device, paying the
-   GPU driver's device-creation cost twice (~40–50 ms on an NVIDIA desktop GPU).
-2. `src/platform/windows/platform.rs` — warm DirectWrite's shared system font collection on a
-   helper thread while the GPU device is created on the main thread (~40 ms overlapped).
-3. `src/platform/windows/platform.rs` — `PEEKMD_TRACE_STARTUP=1` prints init phase timings.
+## Startup
 
-Measured on a Ryzen 7 9800X3D / NVIDIA desktop: `Application::new()` 170 ms → ~90 ms.
+1. **No font-collection rescan.** `platform.rs` and `direct_write.rs` call
+   `IDWriteFactory::GetSystemFontCollection` with `checkForUpdates = false`. With `true`,
+   DirectWrite rescans the font directory, which took about 70 ms on the test machine.
+   PeekMD does not need fonts installed while it is running.
+2. **WARP first, hardware GPU later** (`directx_devices.rs`, `platform.rs`):
+   - `DirectXDevices::new_fast_start()` creates the first device on WARP (the D3D11 software
+     rasterizer, ~25–30 ms). It then starts the thread `d3d-hw-init`, which creates the
+     hardware device (~70–90 ms on the test machine).
+   - The hardware thread starts only after the WARP device exists, because D3D11 device
+     creations serialize inside the runtime.
+   - The vsync thread checks `take_hardware_devices()`. When the hardware device is ready,
+     it calls `swap_gpu_devices()`, which reuses gpui's own device-lost recovery path
+     (`WM_GPUI_GPU_DEVICE_LOST`, `handle_gpu_lost`, per-window `DEVICE_LOST` and forced redraw).
+   - The swap costs one stall of 28–70 ms, usually before the user has done anything.
+   - `PEEKMD_NO_WARP_START=1` turns this off.
+3. **Adapter preference.** Adapters are enumerated with
+   `EnumAdapterByGpuPreference(MINIMUM_POWER)`, so laptops use the integrated GPU and do not
+   wake the discrete one. `PEEKMD_GPU=high-performance` selects the discrete GPU.
+4. **Deferred drag-and-drop registration** (`window.rs`). `RegisterDragDrop`, which
+   initialises OLE, runs on the executor after the first frame instead of in `CreateWindowExW`.
+5. **Startup traces.** `PEEKMD_TRACE_STARTUP=1` prints phase timings to stderr: device
+   creation, adapter name, atlas, pipelines, DirectComposition and window creation.
+
+## Robustness
+
+6. **Stale atlas tiles after a device swap** (`directx_atlas.rs`, `directx_renderer.rs`). A
+   sprite batch recorded before the swap can still name a tile from the old atlas. Upstream
+   indexed out of bounds and panicked. `get_texture_view` now returns `None` for unknown
+   textures and the mono/poly sprite draws skip that batch; the next frame redraws it. A
+   30-run stress test of the swap produced 0 panics.
+
+Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
+Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

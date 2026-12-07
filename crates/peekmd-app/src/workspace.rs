@@ -406,6 +406,7 @@ impl Workspace {
         let path = std::path::absolute(&path).unwrap_or(path);
         if let Some(ix) = self.tabs.iter().position(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|p| same_path(p, &path))) {
             self.activate(ix, window, cx);
+            self.fire_warm_probe(window);
             return;
         }
         if path.is_dir() {
@@ -438,6 +439,11 @@ impl Workspace {
         }
         self.focus_editor(window, cx);
         self.save_session(cx);
+        self.fire_warm_probe(window);
+    }
+
+    /// `--bench-forward`: report process-start→frame of the forwarding process.
+    fn fire_warm_probe(&mut self, window: &mut Window) {
         if let Some((t0_ft, out)) = self.warm_probe.take() {
             window.on_next_frame(move |_, _| {
                 let ms = (peekmd_win::sys::now_filetime().saturating_sub(t0_ft)) as f64 / 10_000.0;

@@ -73,5 +73,5 @@ codegen-units = 16
 incremental = true
 
 [patch.crates-io]
-# Upstream gpui 0.2.2 with two startup patches (see vendor/gpui/PEEKMD_PATCHES.md).
+# Upstream gpui 0.2.2 with startup + robustness patches (see vendor/gpui/PEEKMD_PATCHES.md).
 gpui = { path = "vendor/gpui" }

@@ -35,6 +35,8 @@ pub struct Preview {
     /// set while we scroll programmatically, so the scroll handler doesn't echo it back
     pub suppress_echo: bool,
     pub hovered: bool,
+    sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
+    visible: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
 impl EventEmitter<PreviewEvent> for Preview {}
@@ -43,8 +45,11 @@ impl Preview {
     pub fn new(theme: Theme, ui_font: SharedString, code_font: SharedString, cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let weak = cx.weak_entity();
+        let visible = std::rc::Rc::new(std::cell::Cell::new(20usize));
+        let vis = visible.clone();
         list.set_scroll_handler(move |ev, _window, cx| {
             let start = ev.visible_range.start;
+            vis.set(ev.visible_range.len().max(1));
             weak.update(cx, |p, cx| {
                 if p.suppress_echo {
                     p.suppress_echo = false;
@@ -68,6 +73,8 @@ impl Preview {
             font_scale: 1.0,
             suppress_echo: false,
             hovered: false,
+            sbar: Default::default(),
+            visible,
         }
     }
 
@@ -279,7 +286,7 @@ impl Ctx {
 impl Render for Preview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let doc = self.doc.clone();
-        let ctx = Arc::new(Ctx { theme: self.theme.clone(), ui_font: self.ui_font.clone(), code_font: self.code_font.clone(), scale: self.font_scale });
+        let ctx = Arc::new(Ctx { theme: self.theme.clone(), ui_font: self.ui_font.clone(), code_font: self.code_font.clone(), scale: self.font_scale * 1.07 });
         let weak = cx.weak_entity();
         let base_dir = self.base_dir.clone();
         let zen = self.zen;
@@ -292,6 +299,7 @@ impl Render for Preview {
             .text_color(theme.md_text)
             .font_family(self.ui_font.clone())
             .on_hover(cx.listener(|p, h: &bool, _, _| p.hovered = *h))
+            .relative()
             .child(
                 list(self.list.clone(), move |ix, _window, _cx| {
                     let Some(block) = doc.blocks.get(ix) else { return div().into_any_element() };
@@ -301,6 +309,19 @@ impl Render for Preview {
                 })
                 .size_full(),
             )
+            .child({
+                let weak = cx.weak_entity();
+                crate::scrollbar::overlay(self.sbar.clone(), crate::scrollbar::Source::List { state: self.list.clone(), visible: self.visible.clone() }, cx.entity_id(), theme.scrollbar).on_scroll(move |_, cx| {
+                    // dragging the bar moves the editor too, like wheel scrolling does
+                    weak.update(cx, |p, cx| {
+                        let ix = p.list.logical_scroll_top().item_ix;
+                        if let Some(b) = p.doc.blocks.get(ix) {
+                            cx.emit(PreviewEvent::ScrolledToLine(b.lines.0));
+                        }
+                    })
+                    .ok();
+                })
+            })
     }
 }
 
@@ -341,11 +362,19 @@ fn render_block(
         BlockKind::Paragraph(inl) => div().w_full().py(px(5. * s)).child(ctx.inline(id, inl, false, weak)).into_any_element(),
         BlockKind::ListItem { marker, text } => {
             let marker_el: AnyElement = match marker {
+                // bullets are small line icons, not dots
                 ListMarker::Bullet => div()
                     .w(px(18.))
+                    .h(px(22. * s))
+                    .flex()
+                    .items_center()
                     .flex_none()
-                    .text_color(t.text_muted)
-                    .child(if block.depth <= 1 { "•" } else if block.depth == 2 { "◦" } else { "▪" })
+                    .child(
+                        svg()
+                            .path(icon_path(if block.depth <= 1 { "chevron-right" } else if block.depth == 2 { "minimize" } else { "corner-down-right" }))
+                            .size(px(12. * s))
+                            .text_color(t.text_muted),
+                    )
                     .into_any_element(),
                 ListMarker::Ordered(n) => div().min_w(px(22.)).flex_none().text_color(t.text_muted).child(SharedString::from(format!("{n}."))).into_any_element(),
                 ListMarker::Task { checked, src } => {
@@ -441,7 +470,8 @@ fn render_block(
                         .text_color(t.text_muted)
                         .text_size(px(12.5 * s))
                         .child(svg().path(icon_path("image")).size(px(14.)).text_color(t.text_muted))
-                        .child(SharedString::from(if alt.is_empty() { url.clone() } else { format!("{alt}  ·  {url}") })),
+                        .when(!alt.is_empty(), |d| d.child(SharedString::from(alt.clone())).child(svg().path(icon_path("link")).size(px(12.)).text_color(t.text_faint)))
+                        .child(SharedString::from(url.clone())),
                 )
                 .into_any_element(),
         },

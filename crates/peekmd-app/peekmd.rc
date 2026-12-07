@@ -1,0 +1,2 @@
+// Resource ID 1 is what GPUI loads for the window/taskbar icon (platform.rs load_icon).
+1 ICON "../../assets/peekmd.ico"

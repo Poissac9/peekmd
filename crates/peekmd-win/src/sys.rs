@@ -121,3 +121,19 @@ mod imp {
 }
 
 pub use imp::*;
+
+/// Windows' "Always show scrollbars" accessibility setting
+/// (`HKCU\Control Panel\Accessibility\DynamicScrollbars` = 0).
+#[cfg(windows)]
+pub fn always_show_scrollbars() -> bool {
+    windows_registry::CURRENT_USER
+        .open(r"Control Panel\Accessibility")
+        .and_then(|k| k.get_u32("DynamicScrollbars"))
+        .map(|v| v == 0)
+        .unwrap_or(false)
+}
+
+#[cfg(not(windows))]
+pub fn always_show_scrollbars() -> bool {
+    false
+}

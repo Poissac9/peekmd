@@ -953,6 +953,12 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // PeekMD patch: caption buttons are handled here, not by the app. Dispatching the press
+        // to gpui first let any focus handler "handle" it, so min/max/close never fired.
+        if button == MouseButton::Left && matches!(wparam.0 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE) {
+            self.state.borrow_mut().nc_button_pressed = Some(wparam.0 as u32);
+            return Some(0);
+        }
         let mut lock = self.state.borrow_mut();
         if let Some(mut func) = lock.callbacks.input.take() {
             let scale_factor = lock.scale_factor;
@@ -1004,8 +1010,10 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        // PeekMD patch: see handle_nc_mouse_down_msg.
+        let caption_button = matches!(wparam.0 as u32, HTMINBUTTON | HTMAXBUTTON | HTCLOSE);
         let mut lock = self.state.borrow_mut();
-        if let Some(mut func) = lock.callbacks.input.take() {
+        if !caption_button && let Some(mut func) = lock.callbacks.input.take() {
             let scale_factor = lock.scale_factor;
             drop(lock);
 

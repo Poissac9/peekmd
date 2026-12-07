@@ -119,6 +119,40 @@ on reasoning rather than a measurement, the text says so.
 - `fast`: release without LTO, 16 codegen units, incremental. Used for iteration.
 - Dependencies use `default-features = false` wherever the crate allows it.
 
+### Scrollbars: one overlay implementation (`peekmd-app/src/scrollbar.rs`)
+
+Researched against Zed (`ui/src/components/scrollbar.rs`, `editor/src/element.rs`), VS Code
+(`scrollbarState.ts`, `abstractScrollbar.ts`: minimum slider 20 px, hide after 500 ms),
+gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI overlay strip,
+"Always show scrollbars").
+
+- **Ergonomics.** Thumb 6 px idle and 10 px when hovered or dragged, inside a fixed 16 px hit
+  strip, so the target doesn't move as the thumb grows. Thumb at least 32 px long. No arrow
+  buttons. Track click puts the thumb's centre under the pointer and continues as a drag;
+  dragging keeps the grab offset. Moving 140 px beside the bar snaps back to where the drag
+  began (Windows behaviour). Hidden 1 s after the last scroll unless hovered or dragged,
+  300 ms fade; always shown when `HKCU\Control Panel\Accessibility\DynamicScrollbars` is 0.
+- **Editor.** Positions are f64 line fractions, so mapping stays exact for files with
+  millions of lines. The sub-line part becomes a pixel offset when wrapping is off. Search
+  hits and the cursor line are ticks on the track.
+- **Preview (`list()`).** Items not yet laid out have unknown height, so position is
+  estimated in items: top index plus the fraction of the top item, over the item count
+  minus the items on screen. This is exact at both ends and doesn't jump while
+  scrolling. A drag also moves the editor through synced scroll.
+- **Sidebar.** A `ScrollHandle` div gives exact pixel geometry.
+- **Cost.** A few float ops and one quad in the paint phase. Views are notified only when
+  hover flips or the bar moves. One one-shot timer per scroll burst repaints for the fade,
+  and animation frames are requested only while opacity is between 0 and 1. The strip's
+  hitbox is `BlockMouseExceptScroll`, so the wheel over the bar still scrolls the content.
+
+### App icon
+
+`tools/make_icon.py` draws `assets/peekmd.ico` (16 to 256 px) with Pillow: a dark rounded
+square with a paper page, whose folded corner and heading line use the app's orange accent.
+Sizes under 40 px drop to two lines. `build.rs` embeds it with `embed-resource` as icon
+resource 1, which GPUI loads for the window and taskbar and the registry entries point to
+(`peekmd.exe,0`).
+
 ## Things that were not done, and why
 - **PGO: not attempted.** Cold start is dominated by the OS loader, the GPU driver,
   DirectWrite and window creation (see the BENCHMARKS.md breakdown), and PGO doesn't touch

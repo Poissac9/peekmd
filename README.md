@@ -13,6 +13,28 @@ A fast Markdown and text viewer/editor for Windows, written in Rust.
 Measured numbers and method are in [BENCHMARKS.md](BENCHMARKS.md). Design decisions and
 rejected alternatives are in [STACK.md](STACK.md).
 
+## First run
+
+PeekMD opens maximized with only the text: no line numbers, no sidebar, no address row or
+toolbar. The chevron in the title bar shows the address row and toolbar; Ctrl+B shows the
+sidebar; line numbers are in the palette and Settings. Whatever you open or turn on is
+remembered: tabs, layout (sidebar, view, Zen, zoom, toolbar), window position and size,
+word wrap, line numbers and synced scroll.
+
+**Quick setup** appears above the text on first run, and later from the palette
+("Quick setup"). Each switch does one thing and can be turned off again:
+
+| Switch | What it does |
+|---|---|
+| Open Markdown and text files in PeekMD | registers PeekMD and opens Windows' Default apps page, where you pick it (Windows doesn't let apps set this themselves) |
+| "Open with PeekMD" in Explorer | right-click entry on every file (HKCU, no admin) |
+| Keep running in the background | the process stays after the last window closes, so files open in about 25 ms |
+| Reopen your files | session restore |
+| Start with Windows | `HKCU\...\Run` entry that starts `peekmd --background` (no window) |
+| Save automatically | autosave after 10 s of quiet |
+| Preview next to Markdown | Markdown opens in split view |
+| One window, many tabs | single instance |
+
 ## Features
 
 - **Opening files:**
@@ -47,6 +69,10 @@ rejected alternatives are in [STACK.md](STACK.md).
   - Ctrl+wheel zoom
   - per-monitor DPI
   - command palette (Ctrl+Shift+P or F1)
+  - overlay scrollbars in the editor, preview and sidebar: thin until hovered, hidden 1 s
+    after scrolling, a 16 px grab strip, track click jumps there and keeps dragging, search
+    hits and the cursor line marked on the editor's track; always visible when Windows'
+    "Always show scrollbars" is on
 
 ## Keys
 
@@ -108,6 +134,7 @@ peekmd [FILES...] [OPTIONS]
   --new-instance         don't hand files to an already running PeekMD
   --register             add PeekMD to Explorer's "Open with" (current user, no admin)
   --unregister           remove that registration
+  --background           start without a window and stay resident (used by Start with Windows)
   --bench-startup        print startup timing + memory as JSON at the first frame, then exit
   --bench-typing N       inject N keystrokes with SendInput and report keystroke→frame latency
   --bench-out PATH       write bench JSON to PATH instead of stdout

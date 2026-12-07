@@ -27,3 +27,6 @@ notify.workspace = true
 smallvec.workspace = true
 futures.workspace = true
 mimalloc = { workspace = true, optional = true }
+
+[build-dependencies]
+embed-resource = "3"

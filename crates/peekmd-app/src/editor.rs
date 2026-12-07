@@ -203,7 +203,8 @@ pub struct Editor {
     pub focus: FocusHandle,
     marked: Option<Range<usize>>,
     selecting: Option<SelectMode>,
-    dragging_scrollbar: bool,
+    pub sbar: crate::scrollbar::Scrollbar,
+    sbar_hide: Option<gpui::Task<()>>,
     pub layout: Option<Rc<EditorLayout>>,
     pub cfg: EditorConfig,
     pub theme: Theme,
@@ -247,7 +248,8 @@ impl Editor {
             focus: cx.focus_handle(),
             marked: None,
             selecting: None,
-            dragging_scrollbar: false,
+            sbar: Default::default(),
+            sbar_hide: None,
             layout: None,
             cfg,
             theme,
@@ -1060,6 +1062,26 @@ impl Editor {
             return;
         }
         self.scroll_by(-d.y, cx);
+        self.show_scrollbar(cx);
+    }
+
+    /// Show the overlay scrollbar and schedule its fade-out.
+    pub fn show_scrollbar(&mut self, cx: &mut Context<Self>) {
+        self.sbar.poke();
+        self.sbar_hide = Some(crate::scrollbar::hide_timer(cx));
+    }
+
+    /// Scrolled fraction (0..=1) and visible fraction of the document, in lines.
+    fn scroll_fracs(&self, rows: usize) -> (f64, f64) {
+        let n = self.doc.line_count().max(1);
+        let max = n.saturating_sub(rows).max(1) as f64;
+        let top = self.top_line as f64 + f64::from(self.top_offset) / f64::from(self.line_height()).max(1.0);
+        ((top / max).clamp(0.0, 1.0), (rows as f64 / n as f64).min(1.0))
+    }
+
+    fn thumb(&self, lay: &EditorLayout) -> crate::scrollbar::Thumb {
+        let (pos, vis) = self.scroll_fracs(lay.rows_visible);
+        crate::scrollbar::Thumb::new(lay.scrollbar, pos, vis)
     }
 
     // ------------------------------------------------------------ mouse
@@ -1067,8 +1089,13 @@ impl Editor {
     fn on_mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus);
         let Some(lay) = self.layout.clone() else { return };
-        if lay.scrollbar.contains(&ev.position) {
-            self.dragging_scrollbar = true;
+        if lay.scrollbar.contains(&ev.position) && self.doc.line_count() > lay.rows_visible {
+            // grab the thumb where it was hit; a track click centres the thumb under the
+            // pointer and keeps dragging from there
+            let th = self.thumb(&lay);
+            let grab = if th.contains_y(ev.position.y) { f32::from(ev.position.y - th.top) } else { f32::from(th.height) / 2. };
+            let (start, _) = self.scroll_fracs(lay.rows_visible);
+            self.sbar.drag = Some((grab, start));
             self.scroll_from_bar(ev.position.y, cx);
             return;
         }
@@ -1109,12 +1136,25 @@ impl Editor {
     }
 
     fn scroll_from_bar(&mut self, y: Pixels, cx: &mut Context<Self>) {
-        let Some(lay) = self.layout.as_ref() else { return };
-        let frac = ((y - lay.scrollbar.top()) / lay.scrollbar.size.height).clamp(0.0, 1.0);
+        let Some(lay) = self.layout.clone() else { return };
+        let Some((grab, _)) = self.sbar.drag else { return };
+        let th = self.thumb(&lay);
+        let frac = crate::scrollbar::pos_for(lay.scrollbar, th.height, y, grab);
+        self.set_scroll_frac(frac, &lay);
+        self.show_scrollbar(cx);
+        self.after_bar_scroll(frac, cx);
+    }
+
+    fn set_scroll_frac(&mut self, frac: f64, lay: &EditorLayout) {
+        // f64 maths: exact for millions of lines; the sub-line part becomes a pixel offset
         let n = self.doc.line_count();
-        self.top_line = ((n as f64) * frac as f64) as usize;
-        self.top_line = self.top_line.min(n.saturating_sub(1));
-        self.top_offset = px(0.);
+        let max = n.saturating_sub(lay.rows_visible) as f64;
+        let top = (frac * max).clamp(0.0, max.max(0.0));
+        self.top_line = (top.floor() as usize).min(n.saturating_sub(1));
+        self.top_offset = if self.cfg.wrap { px(0.) } else { lay.line_height * (top.fract() as f32) };
+    }
+
+    fn after_bar_scroll(&mut self, frac: f64, cx: &mut Context<Self>) {
         if self.follow && frac < 0.98 {
             self.follow = false;
             cx.emit(EditorEvent::FollowToggled);
@@ -1124,9 +1164,29 @@ impl Editor {
     }
 
     fn on_mouse_move(&mut self, ev: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.dragging_scrollbar {
-            self.scroll_from_bar(ev.position.y, cx);
+        if let Some((_, start)) = self.sbar.drag {
+            let Some(lay) = self.layout.clone() else { return };
+            let strip = lay.scrollbar;
+            if (ev.position.x - strip.center().x).abs() > px(crate::scrollbar::SNAP_BACK) {
+                // pointer far beside the bar: snap back to where the drag began (Windows)
+                self.set_scroll_frac(start, &lay);
+                self.show_scrollbar(cx);
+                self.after_bar_scroll(start, cx);
+            } else {
+                self.scroll_from_bar(ev.position.y, cx);
+            }
             return;
+        }
+        if ev.pressed_button.is_none() {
+            if let Some(lay) = self.layout.as_ref() {
+                let strip = lay.scrollbar;
+                if self.sbar.set_hover(strip, ev.position) {
+                    if !self.sbar.hovered {
+                        self.show_scrollbar(cx);
+                    }
+                    cx.notify();
+                }
+            }
         }
         let Some(mode) = self.selecting else { return };
         if ev.pressed_button != Some(MouseButton::Left) {
@@ -1158,9 +1218,12 @@ impl Editor {
         cx.notify();
     }
 
-    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, _: &mut Context<Self>) {
+    fn on_mouse_up(&mut self, _: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         self.selecting = None;
-        self.dragging_scrollbar = false;
+        if self.sbar.drag.take().is_some() {
+            self.show_scrollbar(cx);
+            cx.notify();
+        }
     }
 
     // ------------------------------------------------------------ utf-16 helpers for IME
@@ -1442,7 +1505,7 @@ impl Element for EditorElement {
             let n_lines = ed.doc.line_count();
             let digits = (n_lines.max(1) as f64).log10().floor() as usize + 1;
             let gutter_w = if ed.cfg.line_numbers { digit_w * (digits.max(3) as f32) + px(28.) } else { px(14.) };
-            let scrollbar_w = px(12.);
+            let scrollbar_w = px(crate::scrollbar::HIT_W);
             let text_x = bounds.left() + gutter_w;
             let text_width = (bounds.size.width - gutter_w - scrollbar_w - px(8.)).max(px(40.));
             let wrap_width = if ed.cfg.wrap { Some(text_width) } else { None };
@@ -1614,8 +1677,9 @@ impl Element for EditorElement {
         let find_current = ed.find.current;
         let line_numbers = ed.cfg.line_numbers;
         let line_count = ed.doc.line_count();
-        let top_line = ed.top_line;
         let doc_len = ed.doc.len();
+        let sbar = ed.sbar.clone();
+        let thumb = ed.thumb(&pp.layout);
         let input_at = ed.input_at;
         let lay = &pp.layout;
         let lh = lay.line_height;
@@ -1719,27 +1783,35 @@ impl Element for EditorElement {
             }
         }
 
-        // scrollbar (thumb only, like modern Windows apps)
+        // overlay scrollbar (see scrollbar.rs): search hits and the cursor line as ticks on the
+        // track, shown while the bar is, so the thumb can be dragged straight to them
         let n = line_count.max(1);
         if n > lay.rows_visible {
             let track = lay.scrollbar;
-            let frac_top = top_line as f32 / n as f32;
-            let frac_h = (lay.rows_visible as f32 / n as f32).clamp(0.0, 1.0);
-            let h = (track.size.height * frac_h).max(px(28.));
-            let y = track.top() + (track.size.height - h) * (frac_top / (1.0 - frac_h).max(0.0001)).clamp(0.0, 1.0);
-            window.paint_quad(fill(Bounds::new(point(track.left() + px(4.), y), size(px(5.), h)), theme.scrollbar).corner_radii(px(3.)));
-            // search hits as ticks on the track
+            let idle = theme.scrollbar;
+            let mut active = theme.scrollbar;
+            active.a = (active.a * 2.4).min(1.0);
+            sbar.paint(window, track, thumb, idle, active);
+            let (o, _) = sbar.opacity();
             let m = &matches;
-            if !m.is_empty() && m.len() < 20_000 {
+            if o > 0.0 && !m.is_empty() && m.len() < 20_000 {
                 let total = doc_len.max(1) as f32;
+                let mut c = theme.accent;
+                c.a *= o;
                 let mut last_y = px(-10.);
                 for r in m.iter() {
                     let ty = track.top() + track.size.height * (r.start as f32 / total);
                     if ty - last_y >= px(2.) {
-                        window.paint_quad(fill(Bounds::new(point(track.left() + px(1.), ty), size(px(3.), px(2.))), theme.accent));
+                        window.paint_quad(fill(Bounds::new(point(track.left() + px(1.), ty), size(px(4.), px(2.))), c));
                         last_y = ty;
                     }
                 }
+            }
+            if o > 0.0 {
+                let mut c = theme.cursor;
+                c.a *= o;
+                let ty = track.top() + track.size.height * (cur_line as f32 / n as f32);
+                window.paint_quad(fill(Bounds::new(point(track.left() + px(1.), ty), size(px(crate::scrollbar::HIT_W - 2.), px(2.))), c));
             }
         }
 

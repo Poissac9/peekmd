@@ -478,7 +478,7 @@ impl Render for LineInput {
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .line_height(px(20.))
-            .text_size(px(13.))
+            .text_size(px(14.))
             .text_color(self.theme.text)
             .child(div().w_full().child(TextElement { input: cx.entity() }))
     }

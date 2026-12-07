@@ -18,11 +18,38 @@ pub struct TabState {
     pub top_line: usize,
 }
 
+/// Panels and modes the user switched; `None` means "use the settings default".
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct UiState {
+    pub sidebar: Option<bool>,
+    pub view: Option<crate::settings::PreviewMode>,
+    pub zen: bool,
+    pub zoom: Option<f32>,
+    /// address row + toolbar shown (collapsed by default)
+    pub tools: bool,
+    /// quick setup card dismissed
+    pub setup_closed: bool,
+}
+
+/// Last window placement (logical pixels).
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct WindowState {
+    pub maximized: bool,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Session {
     pub tabs: Vec<TabState>,
     pub active: usize,
     pub recent: Vec<PathBuf>,
+    pub ui: UiState,
+    pub window: Option<WindowState>,
 }
 
 pub fn session_path() -> PathBuf {

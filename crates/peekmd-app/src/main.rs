@@ -20,6 +20,7 @@ mod icons;
 mod input;
 mod preview;
 mod session;
+mod scrollbar;
 mod settings;
 mod theme;
 mod workspace;
@@ -41,6 +42,7 @@ USAGE: peekmd [FILES...] [OPTIONS]
 
 OPTIONS:
   --new-instance         don't hand files to an already running PeekMD
+  --background           start without a window and stay ready (used by Start with Windows)
   --register             add PeekMD to Explorer's \"Open with\" (current user, no admin)
   --unregister           remove that registration
   --bench-startup        print startup timing + memory as JSON once the first frame is shown, then exit
@@ -56,15 +58,18 @@ struct Args {
     new_instance: bool,
     bench: bench::BenchConfig,
     forward_probe: Option<PathBuf>,
+    /// started at sign-in: no window until a file is opened or PeekMD is launched again
+    background: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut a = Args { files: Vec::new(), new_instance: false, bench: Default::default(), forward_probe: None };
+    let mut a = Args { files: Vec::new(), new_instance: false, bench: Default::default(), forward_probe: None, background: false };
     let mut it = std::env::args().skip(1);
     while let Some(s) = it.next() {
         match s.as_str() {
             "-h" | "--help" | "/?" => return Err(USAGE.to_string()),
             "--new-instance" => a.new_instance = true,
+            "--background" => a.background = true,
             "--bench-startup" => a.bench.startup = true,
             "--bench-typing" => a.bench.typing = it.next().and_then(|n| n.parse().ok()).ok_or("--bench-typing needs a number")?,
             "--bench-out" => a.bench.out = Some(it.next().ok_or("--bench-out needs a path")?.into()),
@@ -112,7 +117,12 @@ fn main() {
             fwd.push(format!("--bench-t0={}", peekmd_win::sys::process_creation_filetime()));
             fwd.push(format!("--bench-warm-out={}", out.display()));
         }
-        if peekmd_win::instance::forward(&fwd) {
+        if args.background {
+            // already running: nothing to do
+            if peekmd_win::instance::forward(&["--noop".to_string()]) {
+                return;
+            }
+        } else if peekmd_win::instance::forward(&fwd) {
             return;
         }
     }
@@ -140,6 +150,7 @@ fn main() {
     }
 
     let files = args.files.clone();
+    let args_background = args.background;
     let app = Application::new().with_assets(icons::Assets);
     bench::note("gpui_init_done_ms_since_main", bench::since_main());
     app.run(move |cx: &mut App| {
@@ -162,12 +173,16 @@ fn main() {
             }
         }
         let session = Session::load();
-        let restore = files.is_empty() && settings.restore_session && !bench_mode;
-        let stay = settings.stay_resident;
-        open_window_with(docs, late, errors, settings.clone(), session, restore, cx);
+        // remember everything: session tabs come back even when a file was passed (it stays in front)
+        let restore = settings.restore_session && !bench_mode;
+        let stay = settings.stay_resident || args_background;
+        if !args_background {
+            open_window_with(docs, late, errors, settings.clone(), session, restore, cx);
+        }
 
         cx.on_window_closed(move |cx| {
-            if cx.windows().is_empty() && !stay {
+            // re-read: "Keep running in the background" can change while the app runs
+            if cx.windows().is_empty() && !stay && !Settings::load().0.stay_resident {
                 cx.quit();
             }
         })
@@ -205,6 +220,9 @@ fn handle_forward(f: peekmd_win::instance::Forwarded, settings: Settings, cx: &m
     if let (Some(t), Some(o)) = (t0, out) {
         probe = Some((t, o));
     }
+    if f.args.iter().any(|a| a == "--noop") {
+        return;
+    }
     let paths = f.paths();
     let target = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>());
     match target {
@@ -212,9 +230,7 @@ fn handle_forward(f: peekmd_win::instance::Forwarded, settings: Settings, cx: &m
             handle
                 .update(cx, |ws, window, cx| {
                     ws.warm_probe = probe;
-                    if paths.is_empty() {
-                        ws.add_tab(Document::empty(), window, cx);
-                    }
+                    // launched again without files (taskbar, Start menu): just bring the window up
                     for p in paths {
                         ws.open_path(p, window, cx);
                     }
@@ -224,7 +240,8 @@ fn handle_forward(f: peekmd_win::instance::Forwarded, settings: Settings, cx: &m
         }
         None => {
             let session = Session::load();
-            open_window_with(Vec::new(), paths, Vec::new(), settings, session, false, cx);
+            let restore = settings.restore_session;
+            open_window_with(Vec::new(), paths, Vec::new(), settings, session, restore, cx);
         }
     }
 }
@@ -245,9 +262,20 @@ fn open_window_with(
     let n = cx.windows().len() as f32;
     let mut bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
     bounds.origin = bounds.origin + point(px(28. * n), px(28. * n));
+    // First window: last placement if it is still on a screen; first run opens full window.
+    let window_bounds = match (&session.window, n == 0.0) {
+        (Some(w), true) => {
+            let b = Bounds { origin: point(px(w.x), px(w.y)), size: size(px(w.w.max(520.)), px(w.h.max(340.))) };
+            let on_screen = cx.displays().iter().any(|d| d.bounds().intersects(&b));
+            let b = if on_screen { b } else { bounds };
+            if w.maximized { WindowBounds::Maximized(b) } else { WindowBounds::Windowed(b) }
+        }
+        (None, true) => WindowBounds::Maximized(bounds),
+        _ => WindowBounds::Windowed(bounds),
+    };
     let opts = WindowOptions {
         titlebar: Some(TitlebarOptions { title: Some("PeekMD".into()), appears_transparent: true, traffic_light_position: None }),
-        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(520.), px(340.))),
         app_id: Some("PeekMD".into()),
         ..Default::default()

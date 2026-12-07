@@ -7,7 +7,7 @@ use crate::editor::{Editor, EditorConfig, EditorEvent};
 use crate::icons::icon_path;
 use crate::input::{InputEvent, LineInput};
 use crate::preview::{Preview, PreviewEvent};
-use crate::session::{self, Session, TabState};
+use crate::session::{self, Session, TabState, UiState, WindowState};
 use crate::settings::{PreviewMode, Settings, ThemeSetting, settings_path};
 use crate::theme::{Theme, ThemeMode};
 use futures::StreamExt;
@@ -31,7 +31,7 @@ actions!(
         NewTab, OpenFile, Save, SaveAs, CloseTab, NextTab, PrevTab, Find, FindReplace, FindNext, FindPrev, GotoLine,
         ToggleWrap, ToggleLineNumbers, CycleView, ShowEditor, ShowSplit, ShowPreview, ToggleZen, ToggleSidebar,
         CommandPalette, ZoomIn, ZoomOut, ZoomReset, ReloadFromDisk, OpenSettings, ToggleTheme, NewWindow,
-        RevealInExplorer, Quit, ToggleSyncScroll, CloseOverlay, ToggleTailFollow, CopyPath, RegisterOpenWith
+        RevealInExplorer, Quit, ToggleSyncScroll, CloseOverlay, ToggleTailFollow, CopyPath, RegisterOpenWith, QuickSetup
     ]
 );
 
@@ -103,6 +103,7 @@ fn palette_commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
         ("Copy file path", "", Box::new(CopyPath)),
         ("Open settings (settings.toml)", "Ctrl+,", Box::new(OpenSettings)),
         ("Register \"Open with PeekMD\"", "", Box::new(RegisterOpenWith)),
+        ("Quick setup", "", Box::new(QuickSetup)),
         ("New window", "Ctrl+Shift+N", Box::new(NewWindow)),
         ("Quit", "Ctrl+Q", Box::new(Quit)),
     ]
@@ -141,8 +142,14 @@ pub struct Workspace {
     pub theme: Theme,
     zoom: f32,
     sidebar: bool,
+    sidebar_scroll: gpui::ScrollHandle,
+    sidebar_sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
     view: PreviewMode,
     zen: bool,
+    tools: bool,
+    setup_open: bool,
+    setup_reg: SetupRegistry,
+    window_state: Option<WindowState>,
     find_open: bool,
     replace_open: bool,
     find_case: bool,
@@ -179,7 +186,16 @@ pub fn theme_for(setting: ThemeSetting, appearance: WindowAppearance) -> Theme {
 }
 
 fn icon(name: &'static str, color: Rgba, size: f32) -> gpui::Svg {
-    svg().path(icon_path(name)).size(px(size)).flex_none().text_color(color)
+    // +2 px: icons read slightly larger next to the 14 px UI text
+    svg().path(icon_path(name)).size(px(size + 2.)).flex_none().text_color(color)
+}
+
+fn capture_window(window: &Window) -> WindowState {
+    let (maximized, b) = match window.window_bounds() {
+        gpui::WindowBounds::Windowed(b) => (false, b),
+        gpui::WindowBounds::Maximized(b) | gpui::WindowBounds::Fullscreen(b) => (true, b),
+    };
+    WindowState { maximized, x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: f32::from(b.size.width), h: f32::from(b.size.height) }
 }
 
 fn file_title(p: &Option<PathBuf>) -> String {
@@ -201,16 +217,28 @@ impl Workspace {
             cx.subscribe_in(&replace_input, window, Self::on_replace_input),
             cx.subscribe_in(&overlay_input, window, Self::on_overlay_input),
             cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+            cx.observe_window_bounds(window, |this, window, _| this.window_state = Some(capture_window(window))),
+            cx.observe_window_activation(window, |this, window, cx| {
+                if window.is_window_active() {
+                    this.refresh_setup_registry(cx);
+                }
+            }),
         ];
         let mut ws = Workspace {
             tabs: Vec::new(),
             active: 0,
-            sidebar: settings.sidebar,
-            view: settings.markdown_view,
+            sidebar: session.ui.sidebar.unwrap_or(settings.sidebar),
+            sidebar_scroll: Default::default(),
+            sidebar_sbar: Default::default(),
+            view: session.ui.view.unwrap_or(settings.markdown_view),
+            zoom: session.ui.zoom.unwrap_or(1.0).clamp(0.5, 3.0),
+            zen: session.ui.zen,
+            tools: session.ui.tools,
+            setup_open: !session.ui.setup_closed,
+            setup_reg: if session.ui.setup_closed { SetupRegistry::default() } else { SetupRegistry::read() },
+            window_state: session.window.clone(),
             settings,
             theme,
-            zoom: 1.0,
-            zen: false,
             find_open: false,
             replace_open: false,
             find_case: false,
@@ -619,7 +647,13 @@ impl Workspace {
             }
             tabs.push(TabState { path: e.doc.path.clone(), recovery, cursor: e.sel.head, top_line: e.top_line });
         }
-        Session { tabs, active: self.active, recent: self.session.recent.clone() }
+        Session {
+            tabs,
+            active: self.active,
+            recent: self.session.recent.clone(),
+            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), zen: self.zen, zoom: Some(self.zoom), tools: self.tools, setup_closed: !self.setup_open },
+            window: self.window_state.clone(),
+        }
     }
 
     fn save_session(&mut self, cx: &mut Context<Self>) {
@@ -708,8 +742,16 @@ impl Workspace {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
+                // files given on the command line stay in front; session tabs join them
+                let had_files = this.tabs.iter().any(|t| t.editor.read(cx).doc.path.is_some());
+                let keep = this.active;
                 for (doc, rec, cursor, top) in docs {
                     let path = doc.path.clone();
+                    if let Some(p) = &path {
+                        if this.tabs.iter().any(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|q| same_path(q, p))) {
+                            continue;
+                        }
+                    }
                     let ix = this.add_tab(doc, window, cx);
                     this.tabs[ix].recovery_id = rec;
                     this.tabs[ix].editor.update(cx, |e, cx| {
@@ -722,7 +764,7 @@ impl Workspace {
                         this.watch(p);
                     }
                 }
-                this.active = active.min(this.tabs.len().saturating_sub(1));
+                this.active = if had_files { keep.min(this.tabs.len().saturating_sub(1)) } else { active.min(this.tabs.len().saturating_sub(1)) };
                 this.focus_editor(window, cx);
                 cx.notify();
             })
@@ -1102,6 +1144,7 @@ impl Workspace {
         let z = (z * 10.0).round() / 10.0;
         self.zoom = z.clamp(0.5, 3.0);
         self.apply_editor_config(cx);
+        self.save_session(cx);
         self.show_toast(format!("Zoom {}%", (self.zoom * 100.0).round()), cx);
     }
 
@@ -1283,6 +1326,7 @@ impl Workspace {
 
     fn set_view(&mut self, v: PreviewMode, window: &mut Window, cx: &mut Context<Self>) {
         self.view = v;
+        self.save_session(cx);
         if v == PreviewMode::Preview {
             window.focus(&self.focus);
         } else {
@@ -1359,7 +1403,7 @@ impl Workspace {
                     .pr(px(6.))
                     .max_w(px(220.))
                     .rounded(px(8.))
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .when(active, |d| d.bg(t.tab_bg).border_1().border_color(t.tab_border).text_color(t.text))
                     .when(!active, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
@@ -1380,10 +1424,9 @@ impl Workspace {
                                 cx.stop_propagation();
                                 this.close_tab(ix, window, cx)
                             }))
-                            .child(if dirty && !active {
-                                div().size(px(8.)).rounded_full().bg(t.accent).into_any_element()
-                            } else if dirty {
-                                div().size(px(8.)).rounded_full().bg(t.accent).into_any_element()
+                            .child(if dirty {
+                                // unsaved: a pen, not a dot
+                                icon("pen", t.accent, 12.).into_any_element()
                             } else {
                                 icon("x", t.text_faint, 12.).into_any_element()
                             }),
@@ -1416,6 +1459,7 @@ impl Workspace {
                 self.icon_button("sidebar-toggle", "panel-left", false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.sidebar = !this.sidebar;
+                        this.save_session(cx);
                         cx.notify();
                     })),
             )
@@ -1425,11 +1469,22 @@ impl Workspace {
                 this.focus_editor(window, cx);
             })))
             .child(div().id("drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .when(self.is_markdown_tab(cx), |d| d.child(self.view_segment(cx)))
+            .child(self.icon_button("tb-search", "search", self.find_open).on_click(|_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(Find), cx)))
+            .child(
+                self.icon_button("tools-toggle", if self.tools { "chevron-up" } else { "chevron-down" }, self.tools)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.tools = !this.tools;
+                        this.save_session(cx);
+                        cx.notify();
+                    })),
+            )
             .child(
                 div()
                     .flex()
                     .flex_row()
                     .h_full()
+                    .ml(px(6.))
                     .text_color(t.icon)
                     .child(ctrl("min", "minimize", WindowControlArea::Min, false))
                     .child(ctrl("max", if maxed { "restore" } else { "maximize" }, WindowControlArea::Max, false))
@@ -1440,7 +1495,7 @@ impl Workspace {
     fn render_address(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
         let path = self.active_editor().and_then(|e| e.read(cx).doc.path.clone());
-        let mut crumbs = div().flex().flex_row().items_center().gap(px(4.)).min_w(px(0.)).overflow_hidden().text_size(px(13.));
+        let mut crumbs = div().flex().flex_row().items_center().gap(px(4.)).min_w(px(0.)).overflow_hidden().text_size(px(14.));
         match &path {
             Some(p) => {
                 let comps: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().trim_end_matches('\\').to_string()).filter(|s| !s.is_empty()).collect();
@@ -1506,12 +1561,12 @@ impl Workspace {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    .text_size(px(13.))
+                    .text_size(px(14.))
                     .text_color(t.text_faint)
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_find(false, window, cx)))
                     .child(icon("search", t.icon, 14.))
                     .child(div().flex_1().child("Search in file"))
-                    .child(div().text_size(px(11.)).child("Ctrl+F")),
+                    .child(div().text_size(px(12.)).child("Ctrl+F")),
             )
             .child(self.icon_button("palette", "command", self.overlay == Overlay::Palette).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_overlay(Overlay::Palette, window, cx))))
     }
@@ -1528,7 +1583,7 @@ impl Workspace {
             .pl(px(10. + indent))
             .pr(px(8.))
             .rounded(px(8.))
-            .text_size(px(13.))
+            .text_size(px(14.))
             .border_1()
             .border_color(gpui::transparent_black())
             .when(selected, |d| d.bg(t.sel_item_bg).border_color(t.sel_item_border).text_color(t.text))
@@ -1539,7 +1594,7 @@ impl Workspace {
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme.clone();
-        let header = |s: &'static str| div().px(px(10.)).pt(px(14.)).pb(px(6.)).text_size(px(11.)).text_color(t.text_faint).child(s);
+        let header = |s: &'static str| div().px(px(10.)).pt(px(14.)).pb(px(6.)).text_size(px(12.)).text_color(t.text_faint).child(s);
         let mut col = div().flex().flex_col().gap(px(2.));
 
         // outline (Markdown TOC)
@@ -1557,7 +1612,7 @@ impl Workspace {
                     for (i, entry) in doc.toc.iter().enumerate().skip(start).take(400) {
                         let (block, line) = (entry.block, entry.line);
                         col = col.child(
-                            self.sidebar_row(("toc", i), if entry.level <= min_level { "hash" } else { "dot" }, t.folder, entry.title.clone(), cur == Some(i), (entry.level.saturating_sub(min_level)) as f32 * 12.)
+                            self.sidebar_row(("toc", i), if entry.level <= min_level { "hash" } else { "corner-down-right" }, t.folder, entry.title.clone(), cur == Some(i), (entry.level.saturating_sub(min_level)) as f32 * 12.)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                     if let Some(tab) = this.tabs.get(this.active) {
                                         if let Some(p) = &tab.preview {
@@ -1574,11 +1629,8 @@ impl Workspace {
         col = col.child(header("OPEN"));
         for (ix, tab) in self.tabs.iter().enumerate() {
             let e = tab.editor.read(cx);
-            let ico = if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
-            let mut label = file_title(&e.doc.path);
-            if e.doc.is_dirty() {
-                label.push_str("  •");
-            }
+            let ico = if e.doc.is_dirty() { "pen" } else if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
+            let label = file_title(&e.doc.path);
             col = col.child(self.sidebar_row(("open", ix), ico, t.folder, label, ix == self.active, 0.).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx))));
         }
         if !self.session.recent.is_empty() {
@@ -1599,7 +1651,14 @@ impl Workspace {
             .flex_col()
             .px(px(8.))
             .pb(px(8.))
-            .child(div().id("sidebar-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().child(col))
+            .child(
+                div()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .relative()
+                    .child(div().id("sidebar-scroll").size_full().overflow_y_scroll().track_scroll(&self.sidebar_scroll).child(col))
+                    .child(crate::scrollbar::overlay(self.sidebar_sbar.clone(), crate::scrollbar::Source::Handle(self.sidebar_scroll.clone()), cx.entity_id(), t.scrollbar)),
+            )
             .child(
                 div()
                     .flex()
@@ -1613,20 +1672,9 @@ impl Workspace {
             )
     }
 
-    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Editor / split / preview switch for Markdown tabs (lives in the title bar).
+    fn view_segment(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let t = &self.theme;
-        let is_md = self.is_markdown_tab(cx);
-        let (read_only, mapped, follow) = self
-            .active_editor()
-            .map(|e| {
-                let e = e.read(cx);
-                (e.is_read_only(), e.doc.is_mapped() || e.lang == Lang::Log, e.follow)
-            })
-            .unwrap_or((false, false, false));
-        let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(t.divider);
-        let act = |id: &'static str, name: &'static str, on: bool, a: fn() -> Box<dyn Action>| {
-            self.icon_button(id, name, on).on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(a(), cx))
-        };
         let seg = |id: &'static str, name: &'static str, mode: PreviewMode| {
             let on = self.view == mode;
             div()
@@ -1640,6 +1688,35 @@ impl Workspace {
                 .hover(|s| s.bg(t.chrome_hover))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_view(mode, window, cx)))
                 .child(icon(name, if on { t.text } else { t.icon }, 15.))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .p(px(2.))
+            .mr(px(4.))
+            .rounded(px(8.))
+            .bg(t.pill_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .child(seg("seg-editor", "pen", PreviewMode::Editor))
+            .child(seg("seg-split", "columns", PreviewMode::Split))
+            .child(seg("seg-preview", "eye", PreviewMode::Preview))
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let (read_only, mapped, follow) = self
+            .active_editor()
+            .map(|e| {
+                let e = e.read(cx);
+                (e.is_read_only(), e.doc.is_mapped() || e.lang == Lang::Log, e.follow)
+            })
+            .unwrap_or((false, false, false));
+        let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(t.divider);
+        let act = |id: &'static str, name: &'static str, on: bool, a: fn() -> Box<dyn Action>| {
+            self.icon_button(id, name, on).on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(a(), cx))
         };
         div()
             .flex()
@@ -1667,26 +1744,9 @@ impl Workspace {
             .when(mapped, |d| d.child(sep()).child(act("tb-tail", "tail", follow, || Box::new(ToggleTailFollow))))
             .child(div().flex_1())
             .when(read_only, |d| {
-                d.child(div().flex().flex_row().items_center().gap(px(6.)).mr(px(8.)).text_size(px(12.)).text_color(t.text_faint).child(icon("lock", t.text_faint, 13.)).child("Read-only view"))
+                d.child(div().flex().flex_row().items_center().gap(px(6.)).mr(px(8.)).text_size(px(13.)).text_color(t.text_faint).child(icon("lock", t.text_faint, 13.)).child("Read-only view"))
             })
-            .when(is_md, |d| {
-                d.child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .items_center()
-                        .gap(px(2.))
-                        .p(px(2.))
-                        .rounded(px(8.))
-                        .bg(t.pill_bg)
-                        .border_1()
-                        .border_color(t.card_border)
-                        .child(seg("seg-editor", "pen", PreviewMode::Editor))
-                        .child(seg("seg-split", "columns", PreviewMode::Split))
-                        .child(seg("seg-preview", "eye", PreviewMode::Preview)),
-                )
-                .child(act("tb-zen", "zen", self.zen, || Box::new(ToggleZen)))
-            })
+            .child(act("tb-zen", "zen", self.zen, || Box::new(ToggleZen)))
     }
 
     fn render_findbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1716,7 +1776,7 @@ impl Workspace {
                 .flex()
                 .items_center()
                 .justify_center()
-                .text_size(px(12.))
+                .text_size(px(13.))
                 .font_family("Cascadia Mono")
                 .text_color(if on { t.text } else { t.text_faint })
                 .when(on, |d| d.bg(t.sel_item_bg).border_1().border_color(t.sel_item_border))
@@ -1754,7 +1814,7 @@ impl Workspace {
                     .child(toggle("f-case", "Aa", self.find_case, 0))
                     .child(toggle("f-word", "ab", self.find_word, 2))
                     .child(toggle("f-regex", ".*", self.find_regex, 1))
-                    .child(div().min_w(px(90.)).text_size(px(12.)).text_color(if err.is_some() { t.syn.error } else { t.text_muted }).child(SharedString::from(err.unwrap_or(count))))
+                    .child(div().min_w(px(90.)).text_size(px(13.)).text_color(if err.is_some() { t.syn.error } else { t.text_muted }).child(SharedString::from(err.unwrap_or(count))))
                     .child(self.icon_button("f-prev", "chevron-up", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         if let Some(e) = this.active_editor().cloned() {
                             e.update(cx, |e, cx| e.find_step(false, cx));
@@ -1785,7 +1845,7 @@ impl Workspace {
                         .rounded(px(7.))
                         .flex()
                         .items_center()
-                        .text_size(px(12.))
+                        .text_size(px(13.))
                         .text_color(t.text)
                         .bg(t.tab_bg)
                         .border_1()
@@ -1839,52 +1899,58 @@ impl Workspace {
     }
 
     fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
-        let t = &self.theme;
-        let mut left = String::new();
-        let mut right: Vec<String> = Vec::new();
+        let t = self.theme.clone();
+        // (icon, text) segments, separated by space, not by dots
+        let mut left: Vec<(&'static str, String)> = Vec::new();
+        let mut right: Vec<(&'static str, String)> = Vec::new();
         if let Some(e) = self.active_editor() {
             let e = e.read(cx);
             let (l, c) = e.cursor_point();
-            left = format!("Ln {}, Col {}", l + 1, c + 1);
+            left.push(("cursor", format!("Ln {}, Col {}", l + 1, c + 1)));
             let sel = e.sel.range().len();
             if sel > 0 {
-                left.push_str(&format!("  ·  {sel} selected"));
+                left.push(("select", format!("{sel} selected")));
             }
             match e.doc.mapped() {
-                Some(mf) if !mf.is_indexed() => left.push_str(&format!("  ·  indexing lines {:.0}%", mf.index_progress() * 100.0)),
-                _ => left.push_str(&format!("  ·  {} lines", e.doc.line_count())),
+                Some(mf) if !mf.is_indexed() => left.push(("refresh", format!("indexing lines {:.0}%", mf.index_progress() * 100.0))),
+                _ => left.push(("lines", format!("{} lines", e.doc.line_count()))),
             }
-            if let Some(s) = &e.status {
-                left.push_str(&format!("  ·  {s}"));
+            if let Some(st) = &e.status {
+                left.push(("info", st.to_string()));
             }
             if e.doc.is_mapped() {
                 let mb = e.doc.len() as f64 / 1048576.0;
-                right.push(if mb >= 1024.0 { format!("{:.2} GB mapped", mb / 1024.0) } else { format!("{mb:.0} MB mapped") });
+                right.push(("layers", if mb >= 1024.0 { format!("{:.2} GB mapped", mb / 1024.0) } else { format!("{mb:.0} MB mapped") }));
                 if e.follow {
-                    right.push("following".into());
+                    right.push(("tail", "following".into()));
                 }
             }
             if self.zoom != 1.0 {
-                right.push(format!("{}%", (self.zoom * 100.0).round()));
+                right.push(("zoom", format!("{}%", (self.zoom * 100.0).round())));
             }
-            right.push(e.doc.encoding.label().to_string());
-            right.push(e.doc.line_ending.label().to_string());
-            right.push(e.lang.name().to_string());
+            right.push(("globe", e.doc.encoding.label().to_string()));
+            right.push(("return", e.doc.line_ending.label().to_string()));
+            right.push(("code", e.lang.name().to_string()));
         }
         if let Some(ms) = self.opened_ms {
-            right.push(format!("opened in {} ms", ms.round()));
+            right.push(("bolt", format!("opened in {} ms", ms.round())));
         }
+        let seg = |(ico, text): (&'static str, String)| {
+            div().flex().flex_row().items_center().gap(px(5.)).flex_none().child(icon(ico, t.text_faint, 12.)).child(SharedString::from(text))
+        };
         div()
             .flex()
             .flex_row()
             .items_center()
-            .h(px(28.))
+            .h(px(30.))
             .flex_none()
             .px(px(14.))
-            .text_size(px(12.))
+            .gap(px(18.))
+            .text_size(px(13.))
             .text_color(t.text_muted)
-            .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(SharedString::from(left)))
-            .child(div().whitespace_nowrap().child(SharedString::from(right.join("   ·   "))))
+            .whitespace_nowrap()
+            .child(div().flex().flex_row().items_center().gap(px(18.)).flex_1().min_w(px(0.)).overflow_hidden().children(left.into_iter().map(seg)))
+            .child(div().flex().flex_row().items_center().gap(px(18.)).flex_none().children(right.into_iter().map(seg)))
     }
 
     fn render_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -1934,7 +2000,7 @@ impl Workspace {
                         .flex()
                         .flex_row()
                         .items_center()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .border_1()
                         .border_color(gpui::transparent_black())
                         .when(i == sel, |d| d.bg(t.sel_item_bg).border_color(t.sel_item_border).text_color(t.text))
@@ -1945,7 +2011,7 @@ impl Workspace {
                             }
                         }))
                         .child(div().flex_1().child(label))
-                        .child(div().text_size(px(11.)).text_color(t.text_faint).child(keys)),
+                        .child(div().text_size(px(12.)).text_color(t.text_faint).child(keys)),
                 );
             }
         }
@@ -1959,7 +2025,7 @@ impl Render for Workspace {
         let zen = self.zen;
         if let Some(e) = self.active_editor() {
             let d = &e.read(cx).doc;
-            let title = format!("{}{} — PeekMD", if d.is_dirty() { "• " } else { "" }, file_title(&d.path));
+            let title = format!("{}{} — PeekMD", file_title(&d.path), if d.is_dirty() { " (unsaved)" } else { "" });
             if title != self.last_title {
                 window.set_window_title(&title);
                 self.last_title = title;
@@ -2025,10 +2091,12 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_overlay(Overlay::Palette, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| {
                 this.settings.word_wrap = !this.settings.word_wrap;
+                this.settings.save();
                 this.apply_editor_config(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleLineNumbers, _, cx| {
                 this.settings.line_numbers = !this.settings.line_numbers;
+                this.settings.save();
                 this.apply_editor_config(cx);
             }))
             .on_action(cx.listener(|this, _: &CycleView, window, cx| {
@@ -2044,14 +2112,17 @@ impl Render for Workspace {
             .on_action(cx.listener(|this, _: &ShowPreview, window, cx| this.set_view(PreviewMode::Preview, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleZen, _, cx| {
                 this.zen = !this.zen;
+                this.save_session(cx);
                 this.apply_editor_config(cx);
             }))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
                 this.sidebar = !this.sidebar;
+                this.save_session(cx);
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &ToggleSyncScroll, _, cx| {
                 this.settings.sync_scroll = !this.settings.sync_scroll;
+                this.settings.save();
                 let s = if this.settings.sync_scroll { "on" } else { "off" };
                 this.show_toast(format!("Synced scrolling {s}"), cx);
             }))
@@ -2083,6 +2154,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &RegisterOpenWith, _, cx| this.register_open_with(cx)))
+            .on_action(cx.listener(|this, _: &QuickSetup, _, cx| this.open_quick_setup(cx)))
             .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
                 let settings = this.settings.clone();
                 cx.defer(move |cx| crate::open_window(Vec::new(), settings, Session::default(), false, cx));
@@ -2112,7 +2184,10 @@ impl Render for Workspace {
 
         let t = &self.theme;
         if !zen {
-            root = root.child(self.render_titlebar(window, cx)).child(self.render_address(cx));
+            root = root.child(self.render_titlebar(window, cx));
+            if self.tools {
+                root = root.child(self.render_address(cx));
+            }
         }
         let mut card = div()
             .flex_1()
@@ -2124,7 +2199,7 @@ impl Render for Workspace {
             .border_color(t.card_border)
             .rounded(px(10.))
             .overflow_hidden();
-        if !zen {
+        if !zen && self.tools {
             card = card.child(self.render_toolbar(cx));
         }
         if self.find_open {
@@ -2139,7 +2214,15 @@ impl Render for Workspace {
             .when(!zen, |d| d.pr(px(8.)))
             .when(self.sidebar && !zen, |d| d.child(self.render_sidebar(cx)))
             .when(!self.sidebar && !zen, |d| d.pl(px(8.)))
-            .child(card);
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .min_w(px(0.))
+                    .when(self.setup_open && !zen, |d| d.child(self.render_setup(cx)))
+                    .child(card),
+            );
         root = root.child(main);
         if !zen {
             root = root.child(self.render_status(cx));
@@ -2160,12 +2243,288 @@ impl Render for Workspace {
                         .border_1()
                         .border_color(t.tab_border)
                         .shadow_md()
-                        .text_size(px(13.))
+                        .text_size(px(14.))
                         .text_color(t.text)
                         .child(msg.clone()),
                 ),
             );
         }
         root
+    }
+}
+
+// ------------------------------------------------------------ quick setup
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum SetupItem {
+    DefaultApp,
+    ContextMenu,
+    Background,
+    Reopen,
+    StartWithWindows,
+    Autosave,
+    PreviewBeside,
+    OneWindow,
+}
+
+/// Registry-backed switches, read when the card opens and when the window regains focus
+/// (the user may come back from Windows' Default apps page), never per frame.
+#[derive(Clone, Copy, Default, Debug)]
+pub struct SetupRegistry {
+    default_app: bool,
+    context_menu: bool,
+    run_at_login: bool,
+}
+
+impl SetupRegistry {
+    fn read() -> Self {
+        SetupRegistry {
+            default_app: peekmd_win::register::is_default_for("md"),
+            context_menu: peekmd_win::register::context_menu_enabled(),
+            run_at_login: peekmd_win::register::run_at_login(),
+        }
+    }
+}
+
+const SETUP_LEFT: [SetupItem; 4] = [SetupItem::DefaultApp, SetupItem::ContextMenu, SetupItem::Background, SetupItem::Reopen];
+const SETUP_RIGHT: [SetupItem; 4] = [SetupItem::StartWithWindows, SetupItem::Autosave, SetupItem::PreviewBeside, SetupItem::OneWindow];
+
+impl SetupItem {
+    fn icon(self) -> &'static str {
+        match self {
+            SetupItem::DefaultApp => "app-window",
+            SetupItem::ContextMenu => "menu",
+            SetupItem::Background => "bolt",
+            SetupItem::Reopen => "history",
+            SetupItem::StartWithWindows => "power",
+            SetupItem::Autosave => "save",
+            SetupItem::PreviewBeside => "columns",
+            SetupItem::OneWindow => "layers",
+        }
+    }
+    fn title(self) -> &'static str {
+        match self {
+            SetupItem::DefaultApp => "Open Markdown and text files in PeekMD",
+            SetupItem::ContextMenu => "\u{201c}Open with PeekMD\u{201d} in Explorer",
+            SetupItem::Background => "Keep running in the background",
+            SetupItem::Reopen => "Reopen your files",
+            SetupItem::StartWithWindows => "Start with Windows",
+            SetupItem::Autosave => "Save automatically",
+            SetupItem::PreviewBeside => "Preview next to Markdown",
+            SetupItem::OneWindow => "One window, many tabs",
+        }
+    }
+    fn detail(self) -> &'static str {
+        match self {
+            SetupItem::DefaultApp => ".md, .txt and .log open with a double-click; pick PeekMD on Windows' page",
+            SetupItem::ContextMenu => "Right-click any file to open it here",
+            SetupItem::Background => "Stays ready after the window closes; files open at once",
+            SetupItem::Reopen => "Tabs, unsaved changes and layout come back next time",
+            SetupItem::StartWithWindows => "Starts in the background when you sign in",
+            SetupItem::Autosave => "Writes changes to the file after 10 seconds of quiet",
+            SetupItem::PreviewBeside => "Markdown opens with the live preview beside the text",
+            SetupItem::OneWindow => "Opening another file adds a tab instead of a window",
+        }
+    }
+}
+
+impl Workspace {
+    fn setup_is_on(&self, item: SetupItem) -> bool {
+        let r = &self.setup_reg;
+        match item {
+            SetupItem::DefaultApp => r.default_app,
+            SetupItem::ContextMenu => r.context_menu,
+            SetupItem::Background => self.settings.stay_resident,
+            SetupItem::Reopen => self.settings.restore_session,
+            SetupItem::StartWithWindows => r.run_at_login,
+            SetupItem::Autosave => self.settings.autosave_secs > 0,
+            SetupItem::PreviewBeside => self.settings.markdown_view == PreviewMode::Split,
+            SetupItem::OneWindow => self.settings.single_instance,
+        }
+    }
+
+    pub fn open_quick_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup_reg = SetupRegistry::read();
+        self.setup_open = true;
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    pub fn refresh_setup_registry(&mut self, cx: &mut Context<Self>) {
+        if self.setup_open {
+            self.setup_reg = SetupRegistry::read();
+            cx.notify();
+        }
+    }
+
+    fn toggle_setup(&mut self, item: SetupItem, window: &mut Window, cx: &mut Context<Self>) {
+        let on = self.setup_is_on(item);
+        let exe = std::env::current_exe().ok();
+        let mut result: Result<(), String> = Ok(());
+        match item {
+            SetupItem::DefaultApp => {
+                if let Some(exe) = &exe {
+                    result = peekmd_win::register::register_app(exe);
+                }
+                if result.is_ok() {
+                    peekmd_win::register::open_default_apps_page();
+                    self.show_toast("Pick PeekMD for the file types you want on Windows' page".into(), cx);
+                }
+            }
+            SetupItem::ContextMenu => {
+                if let Some(exe) = &exe {
+                    if !on && !peekmd_win::register::is_app_registered() {
+                        result = peekmd_win::register::register_app(exe);
+                    }
+                    if result.is_ok() {
+                        result = peekmd_win::register::set_context_menu(exe, !on);
+                    }
+                }
+            }
+            SetupItem::StartWithWindows => {
+                if let Some(exe) = &exe {
+                    result = peekmd_win::register::set_run_at_login(exe, !on);
+                }
+            }
+            SetupItem::Background => self.settings.stay_resident = !on,
+            SetupItem::Reopen => self.settings.restore_session = !on,
+            SetupItem::Autosave => self.settings.autosave_secs = if on { 0 } else { 10 },
+            SetupItem::PreviewBeside => {
+                self.settings.markdown_view = if on { PreviewMode::Editor } else { PreviewMode::Split };
+                let v = self.settings.markdown_view;
+                self.set_view(v, window, cx);
+            }
+            SetupItem::OneWindow => self.settings.single_instance = !on,
+        }
+        if let Err(e) = result {
+            self.show_toast(format!("{}: {e}", item.title()), cx);
+        }
+        self.settings.save();
+        self.setup_reg = SetupRegistry::read();
+        cx.notify();
+    }
+
+    fn render_setup(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let all: Vec<SetupItem> = SETUP_LEFT.iter().chain(SETUP_RIGHT.iter()).copied().collect();
+        let on_count = all.iter().filter(|i| self.setup_is_on(**i)).count();
+        let row = |item: SetupItem, cx: &mut Context<Self>| {
+            let on = self.setup_is_on(item);
+            let control: AnyElement = if item == SetupItem::DefaultApp {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .when(on, |d| d.child(div().text_size(px(15.)).text_color(t.text_muted).child("On")))
+                    .child(
+                        div()
+                            .id(("setup", item as usize))
+                            .h(px(34.))
+                            .px(px(18.))
+                            .rounded(px(7.))
+                            .flex()
+                            .items_center()
+                            .bg(t.pill_bg)
+                            .border_1()
+                            .border_color(t.card_border)
+                            .text_size(px(15.))
+                            .text_color(t.text)
+                            .hover(|s| s.bg(t.chrome_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_setup(item, window, cx)))
+                            .child(if on { "Change" } else { "Select" }),
+                    )
+                    .into_any_element()
+            } else {
+                div()
+                    .id(("setup", item as usize))
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(12.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.toggle_setup(item, window, cx)))
+                    .child(div().w(px(28.)).text_size(px(15.)).text_color(t.text_muted).child(if on { "On" } else { "Off" }))
+                    .child(
+                        // switch: accent pill when on, outlined when off
+                        div()
+                            .w(px(46.))
+                            .h(px(24.))
+                            .rounded(px(12.))
+                            .px(px(4.))
+                            .flex()
+                            .items_center()
+                            .when(on, |d| d.justify_end().bg(t.accent))
+                            .when(!on, |d| d.justify_start().border_1().border_color(t.text_faint))
+                            .child(div().size(px(14.)).rounded(px(7.)).bg(if on { t.window_bg } else { t.text_muted })),
+                    )
+                    .into_any_element()
+            };
+            div()
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(14.))
+                .min_h(px(54.))
+                .child(icon(item.icon(), t.accent, 18.))
+                .child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w(px(0.))
+                        .gap(px(3.))
+                        .child(div().text_size(px(16.)).text_color(t.text).child(item.title()))
+                        .child(div().text_size(px(14.)).text_color(t.text_muted).whitespace_nowrap().overflow_hidden().text_ellipsis().child(item.detail())),
+                )
+                .child(control)
+        };
+        let left: Vec<AnyElement> = SETUP_LEFT.iter().map(|i| row(*i, cx).into_any_element()).collect();
+        let right: Vec<AnyElement> = SETUP_RIGHT.iter().map(|i| row(*i, cx).into_any_element()).collect();
+        div()
+            .id("quick-setup")
+            .flex_none()
+            .mb(px(8.))
+            .px(px(22.))
+            .pt(px(16.))
+            .pb(px(14.))
+            .rounded(px(10.))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(10.))
+                    .child(icon("wand", t.accent, 18.))
+                    .child(div().text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(t.text).child("Quick setup"))
+                    .child(div().text_size(px(14.)).text_color(t.text_faint).child(SharedString::from(format!("{on_count} / {}", all.len()))))
+                    .child(div().flex_1())
+                    .child(self.icon_button("setup-close", "x", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.setup_open = false;
+                        this.save_session(cx);
+                        cx.notify();
+                    }))),
+            )
+            .child(
+                div()
+                    .text_size(px(14.))
+                    .text_color(t.text_muted)
+                    .pb(px(6.))
+                    .child("What we suggest to get the most out of PeekMD. Nothing turns on unless you turn it on; everything can be undone here or in Settings."),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .gap(px(48.))
+                    .child(div().flex().flex_col().flex_1().min_w(px(0.)).children(left))
+                    .child(div().flex().flex_col().flex_1().min_w(px(0.)).children(right)),
+            )
     }
 }

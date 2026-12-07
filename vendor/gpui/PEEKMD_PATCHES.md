@@ -37,5 +37,13 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
    textures and the mono/poly sprite draws skip that batch; the next frame redraws it. A
    30-run stress test of the swap produced 0 panics.
 
+7. **Caption buttons** (`events.rs`). Upstream sent `WM_NCLBUTTONDOWN` over
+   minimize/maximize/close to the app's mouse handlers first. Any handler that marked the
+   event handled (a focus handler on the title bar did) cancelled the button, so the
+   window couldn't be minimized, maximized or closed. These three hit-test codes are now
+   handled by the platform only. The press is recorded and the action runs on release
+   over the same button. Verified with simulated clicks: minimize, maximize/restore 4 of 4,
+   and close.
+
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

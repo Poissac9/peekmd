@@ -579,6 +579,12 @@ impl TextLayout {
         self.0.borrow().as_ref().unwrap().bounds.unwrap()
     }
 
+    /// The bounds of this layout, or `None` if it was measured but not placed this frame
+    /// (PeekMD patch 11: lets hit-testing skip text that is off screen).
+    pub fn try_bounds(&self) -> Option<Bounds<Pixels>> {
+        self.0.borrow().as_ref().and_then(|s| s.bounds)
+    }
+
     /// The line height for this layout.
     pub fn line_height(&self) -> Pixels {
         self.0.borrow().as_ref().unwrap().line_height

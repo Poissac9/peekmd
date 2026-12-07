@@ -62,5 +62,9 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
     `PEEKMD_TRACE_FRAMES` set, `peek_trace` logs wheel messages, task batches and draw
     times to `<path>.gpui`. Off otherwise.
 
+11. **`TextLayout::try_bounds`** (`elements/text.rs`). The placed bounds of a text layout,
+    or `None` when it was only measured; lets the Markdown preview hit-test its text for
+    selection without panicking on blocks that are off screen.
+
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

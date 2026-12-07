@@ -1,13 +1,18 @@
 //! Native Markdown preview: `peekmd_md` blocks rendered as GPUI elements inside a virtualized
 //! `list()`, so only blocks on screen are laid out. No HTML, no webview.
 
+use crate::editor::{Copy, DocEnd, DocStart, MoveDown, MoveUp, PageDown, PageUp, SelectAll};
 use crate::icons::icon_path;
+use crate::menu;
 use crate::theme::Theme;
 use gpui::{
-    AnyElement, Context, ElementId, EventEmitter, FontStyle, FontWeight, InteractiveText, ListAlignment,
-    ListOffset, ListState, ObjectFit, SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle, Window,
-    div, font, img, list, prelude::*, px, svg,
+    AnyElement, App, ClipboardItem, Context, ElementId, EventEmitter, FocusHandle, FontStyle, FontWeight, Hsla,
+    InteractiveText, KeyBinding, ListAlignment, ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent,
+    ObjectFit, Pixels, Point, SharedString, StrikethroughStyle, StyledText, TextLayout, TextRun, UnderlineStyle,
+    Window, div, font, img, list, point, prelude::*, px, svg,
 };
+use std::cell::RefCell;
+use std::rc::Rc;
 use peekmd_core::highlight::{self, Lang, Spans};
 use peekmd_md::{Align, Block, BlockKind, Callout, Inline, ListMarker, MdDoc, Style};
 use std::ops::Range;
@@ -18,9 +23,59 @@ use std::sync::Arc;
 pub enum PreviewEvent {
     /// The user scrolled the preview: first visible block's first source line.
     ScrolledToLine(f64),
+    /// Scrolled with the keyboard or the outline: the editor follows even when the mouse is
+    /// elsewhere.
+    KeyScrolled(f64),
     ToggleTask(Range<usize>),
     OpenLink(String),
+    /// A short status message for the toast.
+    Notice(String),
 }
+
+/// Keys for the viewer (its own context, so they don't reach the hidden editor).
+pub fn bind_keys(cx: &mut App) {
+    let c = Some("Preview");
+    cx.bind_keys([
+        KeyBinding::new("up", MoveUp, c),
+        KeyBinding::new("down", MoveDown, c),
+        KeyBinding::new("pageup", PageUp, c),
+        KeyBinding::new("pagedown", PageDown, c),
+        KeyBinding::new("shift-space", PageUp, c),
+        KeyBinding::new("space", PageDown, c),
+        KeyBinding::new("home", DocStart, c),
+        KeyBinding::new("end", DocEnd, c),
+        KeyBinding::new("ctrl-home", DocStart, c),
+        KeyBinding::new("ctrl-end", DocEnd, c),
+        KeyBinding::new("ctrl-c", Copy, c),
+        KeyBinding::new("ctrl-insert", Copy, c),
+        KeyBinding::new("ctrl-a", SelectAll, c),
+    ]);
+}
+
+/// A place in the rendered text: block, text unit inside it (a table cell, or 0), byte offset.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub struct TextPos {
+    pub block: usize,
+    pub unit: u32,
+    pub ix: usize,
+}
+
+/// One piece of text drawn this frame, for hit-testing (selection, links under the mouse).
+struct Unit {
+    key: (usize, u32),
+    layout: TextLayout,
+    links: Vec<(Range<usize>, String)>,
+}
+
+type Registry = Rc<RefCell<Vec<Unit>>>;
+
+struct MenuState {
+    pos: Point<Pixels>,
+    link: Option<String>,
+    image: Option<String>,
+}
+
+const LINE_STEP: f32 = 40.;
 
 pub struct Preview {
     pub doc: Arc<MdDoc>,
@@ -39,6 +94,17 @@ pub struct Preview {
     /// web images being downloaded (see `remote_image_path`)
     fetching: std::collections::HashSet<String>,
     pub remote_images: bool,
+    pub focus: FocusHandle,
+    reg: Registry,
+    /// (anchor, head)
+    sel: Option<(TextPos, TextPos)>,
+    dragging: bool,
+    menu: Option<MenuState>,
+    /// set by an image's right-click handler, read by the preview's (which runs after it)
+    pending_image: Option<String>,
+    outline_hover: bool,
+    /// the floating outline on the right edge
+    pub show_outline: bool,
 }
 
 /// Above this many blocks the preview lays out only what is on screen.
@@ -83,6 +149,14 @@ impl Preview {
             sbar: Default::default(),
             fetching: Default::default(),
             remote_images: true,
+            focus: cx.focus_handle(),
+            reg: Default::default(),
+            sel: None,
+            dragging: false,
+            menu: None,
+            pending_image: None,
+            outline_hover: false,
+            show_outline: true,
         }
     }
 
@@ -188,10 +262,6 @@ impl Preview {
         }
     }
 
-    pub fn scroll_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
-        self.scroll_to_line_f(line as f64, false, cx);
-    }
-
     /// Follow the editor: put fractional source line `line` at the top, moving through tall
     /// blocks in proportion (a long code block scrolls smoothly instead of jumping). `show`
     /// flashes this pane's scrollbar, which stands for both panes in split view.
@@ -235,6 +305,437 @@ impl Preview {
         cx.notify();
     }
 
+    // ------------------------------------------------------------ keyboard scrolling
+
+    fn scroll_px(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.list.scroll_by(px(dy));
+        self.after_key_scroll(cx);
+    }
+
+    fn after_key_scroll(&mut self, cx: &mut Context<Self>) {
+        self.suppress_echo = true;
+        if let Some(line) = self.top_line_f() {
+            cx.emit(PreviewEvent::KeyScrolled(line));
+        }
+        self.sbar.borrow_mut().show(cx.entity_id(), cx);
+        cx.notify();
+    }
+
+    fn page(&self) -> f32 {
+        let h = f32::from(self.list.viewport_bounds().size.height);
+        if h > 100. { h * 0.9 } else { 600. }
+    }
+
+    // ------------------------------------------------------------ selection
+
+    fn ordered(&self) -> Option<(TextPos, TextPos)> {
+        self.sel.map(|(a, b)| if a <= b { (a, b) } else { (b, a) })
+    }
+
+    pub fn has_selection(&self) -> bool {
+        self.ordered().is_some_and(|(a, b)| a < b)
+    }
+
+    /// The selected text, read from the document (so it works for blocks scrolled away):
+    /// blocks on separate lines, table cells split by tabs.
+    pub fn selected_text(&self) -> String {
+        let Some((a, b)) = self.ordered() else { return String::new() };
+        let mut out = String::new();
+        let mut prev: Option<(usize, u32)> = None;
+        let last = b.block.min(self.doc.blocks.len().saturating_sub(1));
+        for blk in a.block..=last {
+            let Some(block) = self.doc.blocks.get(blk) else { break };
+            let cols = match &block.kind {
+                BlockKind::Table { header, .. } => header.len().max(1) as u32,
+                _ => 1,
+            };
+            for (u, text) in unit_texts(block) {
+                let key = (blk, u);
+                if key < (a.block, a.unit) || key > (b.block, b.unit) {
+                    continue;
+                }
+                let s = if key == (a.block, a.unit) { a.ix.min(text.len()) } else { 0 };
+                let e = if key == (b.block, b.unit) { b.ix.min(text.len()) } else { text.len() };
+                if let Some(p) = prev {
+                    out.push(if p.0 == blk && p.1 / cols == u / cols { '\t' } else { '\n' });
+                }
+                if let Some(t) = text.get(s..e.max(s)) {
+                    out.push_str(t);
+                }
+                prev = Some(key);
+            }
+        }
+        out
+    }
+
+    pub fn copy(&mut self, cx: &mut Context<Self>) {
+        if self.has_selection() {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.selected_text()));
+        }
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        let Some(last) = self.doc.blocks.len().checked_sub(1) else { return };
+        // up to the end of the last block that has text
+        let end = (0..=last)
+            .rev()
+            .find_map(|i| unit_texts(&self.doc.blocks[i]).pop().map(|(u, t)| TextPos { block: i, unit: u, ix: t.len() }));
+        if let Some(end) = end {
+            self.sel = Some((TextPos { block: 0, unit: 0, ix: 0 }, end));
+            cx.notify();
+        }
+    }
+
+    fn unit_text(&self, key: (usize, u32)) -> Option<String> {
+        unit_texts(self.doc.blocks.get(key.0)?).into_iter().find(|(u, _)| *u == key.1).map(|(_, t)| t)
+    }
+
+    /// The text position nearest to window point `p` among the text drawn this frame.
+    fn hit(&self, p: Point<Pixels>) -> Option<TextPos> {
+        let reg = self.reg.borrow();
+        let mut best: Option<(f32, TextPos)> = None;
+        for u in reg.iter().rev() {
+            let Some(b) = u.layout.try_bounds() else { continue };
+            let len = u.layout.len();
+            let (dist, ix) = if p.y < b.top() {
+                (f32::from(b.top() - p.y), 0)
+            } else if p.y > b.bottom() {
+                (f32::from(p.y - b.bottom()), len)
+            } else {
+                let dx = if p.x < b.left() { b.left() - p.x } else if p.x > b.right() { p.x - b.right() } else { px(0.) };
+                let q = point(p.x.clamp(b.left(), b.right()), p.y);
+                let ix = match u.layout.index_for_position(q) {
+                    Ok(i) | Err(i) => i,
+                };
+                (f32::from(dx) * 0.0001, ix)
+            };
+            if best.is_none_or(|(d, _)| dist < d) {
+                best = Some((dist, TextPos { block: u.key.0, unit: u.key.1, ix: ix.min(len) }));
+            }
+        }
+        best.map(|(_, t)| t)
+    }
+
+    /// The link under window point `p`, if any.
+    fn link_at(&self, p: Point<Pixels>) -> Option<String> {
+        let reg = self.reg.borrow();
+        for u in reg.iter().rev() {
+            let Some(b) = u.layout.try_bounds() else { continue };
+            if u.links.is_empty() || !b.contains(&p) {
+                continue;
+            }
+            if let Ok(ix) = u.layout.index_for_position(p) {
+                return u.links.iter().find(|(r, _)| r.contains(&ix)).map(|(_, l)| l.clone());
+            }
+        }
+        None
+    }
+
+    fn mouse_down(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        self.menu = None;
+        let Some(pos) = self.hit(ev.position) else {
+            self.sel = None;
+            cx.notify();
+            return;
+        };
+        match ev.click_count {
+            2 => {
+                let text = self.unit_text((pos.block, pos.unit)).unwrap_or_default();
+                let (s, e) = word_at(&text, pos.ix);
+                self.sel = Some((TextPos { ix: s, ..pos }, TextPos { ix: e, ..pos }));
+            }
+            n if n >= 3 => {
+                let len = self.unit_text((pos.block, pos.unit)).map(|t| t.len()).unwrap_or(0);
+                self.sel = Some((TextPos { ix: 0, ..pos }, TextPos { ix: len, ..pos }));
+            }
+            _ => match (ev.modifiers.shift, self.sel) {
+                (true, Some((a, _))) => self.sel = Some((a, pos)),
+                _ => self.sel = Some((pos, pos)),
+            },
+        }
+        self.dragging = ev.click_count <= 1;
+        cx.notify();
+    }
+
+    fn mouse_move(&mut self, ev: &MouseMoveEvent, cx: &mut Context<Self>) {
+        if !self.dragging {
+            return;
+        }
+        if ev.pressed_button != Some(MouseButton::Left) {
+            self.dragging = false;
+            return;
+        }
+        if let (Some(h), Some((a, old))) = (self.hit(ev.position), self.sel) {
+            if h != old {
+                self.sel = Some((a, h));
+                cx.notify();
+            }
+        }
+    }
+
+    fn right_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        let link = self.link_at(ev.position);
+        let image = self.pending_image.take();
+        // a right-click outside the selection drops it, like a browser
+        if let (Some(p), Some((a, b))) = (self.hit(ev.position), self.ordered()) {
+            if a < b && (p < a || p > b) {
+                self.sel = None;
+            }
+        }
+        self.menu = Some(MenuState { pos: ev.position, link, image });
+        cx.notify();
+    }
+
+    fn copy_image(&self, url: String, cx: &mut Context<Self>) {
+        let Some(path) = resolve_image(&self.base_dir, &url) else {
+            cx.emit(PreviewEvent::Notice("This image can't be copied".into()));
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let r = cx
+                .background_spawn(async move {
+                    let im = image::ImageReader::open(&path)
+                        .map_err(|e| e.to_string())?
+                        .with_guessed_format()
+                        .map_err(|e| e.to_string())?
+                        .decode()
+                        .map_err(|e| e.to_string())?;
+                    let rgba = im.to_rgba8();
+                    let mut png = Vec::new();
+                    image::DynamicImage::ImageRgba8(rgba.clone())
+                        .write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png)
+                        .map_err(|e| e.to_string())?;
+                    peekmd_win::clipboard::set_image(rgba.width(), rgba.height(), rgba.as_raw(), &png)
+                })
+                .await;
+            this.update(cx, |_, cx| {
+                cx.emit(PreviewEvent::Notice(match r {
+                    Ok(()) => "Image copied".into(),
+                    Err(e) => format!("Couldn't copy the image: {e}"),
+                }))
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let m = self.menu.as_ref()?;
+        let w = cx.weak_entity();
+        let has_sel = self.has_selection();
+        let on = |f: fn(&mut Preview, &mut Context<Preview>)| {
+            let w = w.clone();
+            move |_: &mut Window, cx: &mut App| {
+                w.update(cx, |p, cx| f(p, cx)).ok();
+            }
+        };
+        let mut entries = vec![
+            menu::Entry::Icons(vec![
+                menu::icon_button("scissors", false, |_, _| {}),
+                menu::icon_button("copy", has_sel, on(|p, cx| p.copy(cx))),
+                menu::icon_button("paste", false, |_, _| {}),
+                menu::icon_button("select-all", true, on(|p, cx| p.select_all(cx))),
+                menu::icon_button("trash", false, |_, _| {}),
+            ]),
+            menu::Entry::Separator,
+        ];
+        if let Some(link) = m.link.clone() {
+            let (w1, l1) = (w.clone(), link.clone());
+            entries.push(menu::item("external", "Open link", "", true, move |_, cx| {
+                let l = l1.clone();
+                w1.update(cx, |_, cx| cx.emit(PreviewEvent::OpenLink(l))).ok();
+            }));
+            entries.push(menu::item("link", "Copy link", "", true, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(link.clone()))));
+            entries.push(menu::Entry::Separator);
+        }
+        if let Some(url) = m.image.clone() {
+            let (w1, u1) = (w.clone(), url.clone());
+            entries.push(menu::item("image", "Open image", "", true, move |_, cx| {
+                let u = u1.clone();
+                w1.update(cx, |_, cx| cx.emit(PreviewEvent::OpenLink(u))).ok();
+            }));
+            let (w2, u2) = (w.clone(), url.clone());
+            entries.push(menu::item("image-copy", "Copy image", "", true, move |_, cx| {
+                let u = u2.clone();
+                w2.update(cx, |p, cx| p.copy_image(u, cx)).ok();
+            }));
+            entries.push(menu::item("link", "Copy image address", "", true, move |_, cx| cx.write_to_clipboard(ClipboardItem::new_string(url.clone()))));
+            entries.push(menu::Entry::Separator);
+        }
+        entries.push(menu::item("copy", "Copy", "Ctrl+C", has_sel, on(|p, cx| p.copy(cx))));
+        entries.push(menu::item("select-all", "Select all", "Ctrl+A", true, on(|p, cx| p.select_all(cx))));
+        entries.push(menu::item("undo", "Undo", "Ctrl+Z", false, |_, _| {}));
+        let dismiss: menu::Handler = Rc::new(move |_, cx| {
+            w.update(cx, |p, cx| {
+                p.menu = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        Some(menu::render("preview-menu", &self.theme, m.pos, 250., entries, dismiss))
+    }
+
+    // ------------------------------------------------------------ floating outline
+
+    /// Dashes on the right edge, one per heading (the current section in the accent colour);
+    /// hovering them opens the outline card, and a click jumps to the heading.
+    fn render_outline(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let toc = &self.doc.toc;
+        if !self.show_outline || toc.len() < 2 {
+            return None;
+        }
+        let t = &self.theme;
+        let top = self.list.logical_scroll_top().item_ix;
+        let cur = toc.iter().rposition(|e| e.block <= top).unwrap_or(0);
+        let min_level = toc.iter().map(|e| e.level).min().unwrap_or(1);
+        let dash_w = |level: u8| [18., 14., 11., 8., 6., 6.][(level.saturating_sub(min_level) as usize).min(5)];
+        let body: AnyElement = if !self.outline_hover {
+            let (start, n) = if toc.len() <= 32 { (0, toc.len()) } else { (cur.saturating_sub(16).min(toc.len() - 32), 32) };
+            let mut rail = div().flex().flex_col().items_end().gap(px(9.)).py(px(10.)).px(px(6.));
+            for (i, e) in toc.iter().enumerate().skip(start).take(n) {
+                rail = rail.child(div().w(px(dash_w(e.level))).h(px(2.)).rounded(px(1.)).bg(if i == cur { t.accent } else { t.text_faint }));
+            }
+            rail.into_any_element()
+        } else {
+            let mut panel = div()
+                .id("outline-panel")
+                .occlude()
+                .w(px(280.))
+                .max_h(px((f32::from(self.list.viewport_bounds().size.height) * 0.7).max(200.)))
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .rounded(px(12.))
+                .bg(t.card_bg)
+                .border_1()
+                .border_color(t.tab_border)
+                .shadow_lg()
+                .p(px(6.));
+            for (i, e) in toc.iter().enumerate() {
+                let block = e.block;
+                let indent = 12. * e.level.saturating_sub(min_level) as f32;
+                panel = panel.child(
+                    div()
+                        .id(("outline-row", i))
+                        .h(px(30.))
+                        .flex_none()
+                        .pl(px(10. + indent))
+                        .pr(px(10.))
+                        .rounded(px(7.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(12.))
+                        .text_size(px(13.5))
+                        .text_color(if i == cur { t.text } else { t.text_muted })
+                        .when(i == cur, |d| d.font_weight(FontWeight::MEDIUM))
+                        .hover(|s| s.bg(t.chrome_hover).text_color(t.text))
+                        .active(|s| s.bg(t.sel_item_bg))
+                        .cursor_pointer()
+                        .on_click(cx.listener(move |p, _, _, cx| {
+                            p.scroll_to_block(block, cx);
+                            if let Some(line) = p.top_line_f() {
+                                cx.emit(PreviewEvent::KeyScrolled(line));
+                            }
+                        }))
+                        .child(div().flex_1().min_w(px(0.)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(SharedString::from(e.title.clone())))
+                        .child(div().flex_none().w(px(dash_w(e.level))).h(px(2.)).rounded(px(1.)).bg(if i == cur { t.accent } else { t.text_faint })),
+                );
+            }
+            panel.into_any_element()
+        };
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .right(px(16.))
+                .h_full()
+                .flex()
+                .flex_col()
+                .justify_center()
+                .items_end()
+                .child(
+                    div()
+                        .id("outline")
+                        .on_hover(cx.listener(|p, h: &bool, _, cx| {
+                            p.outline_hover = *h;
+                            cx.notify();
+                        }))
+                        .child(body),
+                )
+                .into_any_element(),
+        )
+    }
+
+}
+
+fn word_at(text: &str, ix: usize) -> (usize, usize) {
+    let mut ix = ix.min(text.len());
+    while !text.is_char_boundary(ix) {
+        ix -= 1;
+    }
+    let is_w = |c: char| c.is_alphanumeric() || c == '_';
+    let mut s = ix;
+    while let Some(c) = text[..s].chars().next_back().filter(|c| is_w(*c)) {
+        s -= c.len_utf8();
+    }
+    let mut e = ix;
+    while let Some(c) = text[e..].chars().next().filter(|c| is_w(*c)) {
+        e += c.len_utf8();
+    }
+    (s, e)
+}
+
+/// What a code block shows: tabs as four spaces, no carriage returns.
+fn code_display(text: &str) -> String {
+    text.split('\n').map(|l| l.trim_end_matches('\r').replace('\t', "    ")).collect::<Vec<_>>().join("\n")
+}
+
+/// The selectable text units of a block, in reading order, as rendered.
+fn unit_texts(block: &Block) -> Vec<(u32, String)> {
+    match &block.kind {
+        BlockKind::Heading { text, .. } | BlockKind::Paragraph(text) | BlockKind::ListItem { text, .. } | BlockKind::FootnoteDef { text, .. } => {
+            vec![(0, text.text.clone())]
+        }
+        BlockKind::Code { text, .. } => vec![(0, code_display(text))],
+        BlockKind::Html(h) | BlockKind::FrontMatter(h) => vec![(0, h.clone())],
+        BlockKind::Table { header, rows, .. } => {
+            let cols = header.len().max(1);
+            let mut v: Vec<(u32, String)> = header.iter().enumerate().map(|(c, h)| (c as u32, h.text.clone())).collect();
+            for (r, row) in rows.iter().enumerate() {
+                for c in 0..cols {
+                    v.push((((r + 1) * cols + c) as u32, row.get(c).map(|i| i.text.clone()).unwrap_or_default()));
+                }
+            }
+            v
+        }
+        _ => vec![],
+    }
+}
+
+/// Paint `s..e` of the runs with the selection background.
+fn split_runs(runs: Vec<TextRun>, s: usize, e: usize, bg: Hsla) -> Vec<TextRun> {
+    let mut out = Vec::with_capacity(runs.len() + 2);
+    let mut pos = 0;
+    for r in runs {
+        let (a, b) = (pos, pos + r.len);
+        pos = b;
+        let cuts = [a, s.clamp(a, b), e.clamp(a, b), b];
+        for k in 0..3 {
+            let (x, y) = (cuts[k], cuts[k + 1]);
+            if y > x {
+                let mut piece = r.clone();
+                piece.len = y - x;
+                if k == 1 {
+                    piece.background_color = Some(bg);
+                }
+                out.push(piece);
+            }
+        }
+    }
+    out
 }
 
 fn is_remote(url: &str) -> bool {
@@ -289,9 +790,30 @@ struct Ctx {
     ui_font: SharedString,
     code_font: SharedString,
     scale: f32,
+    /// ordered selection
+    sel: Option<(TextPos, TextPos)>,
+    sel_bg: Hsla,
+    reg: Registry,
 }
 
 impl Ctx {
+    fn highlight(&self, key: (usize, u32), len: usize, runs: &mut Vec<TextRun>) {
+        let Some((a, b)) = self.sel else { return };
+        let (ak, bk) = ((a.block, a.unit), (b.block, b.unit));
+        if key < ak || key > bk {
+            return;
+        }
+        let s = if key == ak { a.ix.min(len) } else { 0 };
+        let e = if key == bk { b.ix.min(len) } else { len };
+        if s < e {
+            *runs = split_runs(std::mem::take(runs), s, e, self.sel_bg);
+        }
+    }
+
+    fn register(&self, key: (usize, u32), layout: &TextLayout, links: Vec<(Range<usize>, String)>) {
+        self.reg.borrow_mut().push(Unit { key, layout: layout.clone(), links });
+    }
+
     fn runs(&self, inl: &Inline, size_bold: bool) -> (SharedString, Vec<TextRun>, Vec<(Range<usize>, usize)>) {
         let mut runs = Vec::with_capacity(inl.spans.len() + 1);
         let mut links = Vec::new();
@@ -337,17 +859,19 @@ impl Ctx {
         (SharedString::from(inl.text.clone()), runs, links)
     }
 
-    fn inline(&self, id: ElementId, inl: &Inline, bold: bool, entity: &gpui::WeakEntity<Preview>) -> AnyElement {
+    fn inline(&self, id: ElementId, key: (usize, u32), inl: &Inline, bold: bool, entity: &gpui::WeakEntity<Preview>) -> AnyElement {
         let (text, mut runs, links) = self.runs(inl, bold);
         if runs.is_empty() {
             runs.push(TextRun { len: text.len(), font: font(self.ui_font.clone()), color: self.theme.md_text.into(), background_color: None, underline: None, strikethrough: None });
         }
+        self.highlight(key, text.len(), &mut runs);
         let styled = StyledText::new(text).with_runs(runs);
+        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
+        let urls: Vec<String> = links.iter().map(|(_, l)| inl.links.get(*l).cloned().unwrap_or_default()).collect();
+        self.register(key, styled.layout(), ranges.iter().cloned().zip(urls.iter().cloned()).collect());
         if links.is_empty() {
             return styled.into_any_element();
         }
-        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
-        let urls: Vec<String> = links.iter().map(|(_, l)| inl.links.get(*l).cloned().unwrap_or_default()).collect();
         let entity = entity.clone();
         InteractiveText::new(id, styled)
             .on_click(ranges, move |ix, _window, cx| {
@@ -359,7 +883,7 @@ impl Ctx {
             .into_any_element()
     }
 
-    fn code_block(&self, lang: &str, text: &str) -> AnyElement {
+    fn code_block(&self, key: (usize, u32), lang: &str, text: &str) -> AnyElement {
         let lang_id = Lang::from_fence(lang);
         let mut runs = Vec::new();
         let base = font(self.code_font.clone());
@@ -407,8 +931,21 @@ impl Ctx {
             .when(!lang.is_empty(), |d| {
                 d.child(div().text_size(px(11. * self.scale)).text_color(self.theme.text_faint).pb(px(4.)).child(SharedString::from(lang.to_string())))
             })
-            .child(StyledText::new(SharedString::from(display)).with_runs(runs))
+            .child({
+                self.highlight(key, display.len(), &mut runs);
+                let st = StyledText::new(SharedString::from(display)).with_runs(runs);
+                self.register(key, st.layout(), vec![]);
+                st
+            })
             .into_any_element()
+    }
+
+    fn plain(&self, key: (usize, u32), text: &str, f: SharedString, color: gpui::Rgba) -> StyledText {
+        let mut runs = vec![TextRun { len: text.len(), font: font(f), color: color.into(), background_color: None, underline: None, strikethrough: None }];
+        self.highlight(key, text.len(), &mut runs);
+        let st = StyledText::new(SharedString::from(text.to_string())).with_runs(runs);
+        self.register(key, st.layout(), vec![]);
+        st
     }
 }
 
@@ -416,7 +953,18 @@ impl Render for Preview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let _t = crate::trace::span("pv_render");
         let doc = self.doc.clone();
-        let ctx = Arc::new(Ctx { theme: self.theme.clone(), ui_font: self.ui_font.clone(), code_font: self.code_font.clone(), scale: self.font_scale * 1.07 });
+        self.reg.borrow_mut().clear();
+        let ctx = Arc::new(Ctx {
+            theme: self.theme.clone(),
+            ui_font: self.ui_font.clone(),
+            code_font: self.code_font.clone(),
+            scale: self.font_scale * 1.07,
+            sel: self.ordered().filter(|(a, b)| a < b),
+            sel_bg: self.theme.selection.into(),
+            reg: self.reg.clone(),
+        });
+        let menu = self.render_menu(cx);
+        let outline = self.render_outline(cx);
         let weak = cx.weak_entity();
         let base_dir = self.base_dir.clone();
         let zen = self.zen;
@@ -429,6 +977,32 @@ impl Render for Preview {
             .text_color(theme.md_text)
             .font_family(self.ui_font.clone())
             .on_hover(cx.listener(|p, h: &bool, _, _| p.hovered = *h))
+            .track_focus(&self.focus)
+            .key_context("Preview")
+            .on_action(cx.listener(|p, _: &MoveDown, _, cx| p.scroll_px(LINE_STEP, cx)))
+            .on_action(cx.listener(|p, _: &MoveUp, _, cx| p.scroll_px(-LINE_STEP, cx)))
+            .on_action(cx.listener(|p, _: &PageDown, _, cx| {
+                let d = p.page();
+                p.scroll_px(d, cx)
+            }))
+            .on_action(cx.listener(|p, _: &PageUp, _, cx| {
+                let d = p.page();
+                p.scroll_px(-d, cx)
+            }))
+            .on_action(cx.listener(|p, _: &DocStart, _, cx| {
+                p.list.scroll_to(ListOffset { item_ix: 0, offset_in_item: px(0.) });
+                p.after_key_scroll(cx);
+            }))
+            .on_action(cx.listener(|p, _: &DocEnd, _, cx| {
+                p.list.scroll_by(px(1.0e9));
+                p.after_key_scroll(cx);
+            }))
+            .on_action(cx.listener(|p, _: &Copy, _, cx| p.copy(cx)))
+            .on_action(cx.listener(|p, _: &SelectAll, _, cx| p.select_all(cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|p, ev: &MouseDownEvent, window, cx| p.mouse_down(ev, window, cx)))
+            .on_mouse_down(MouseButton::Right, cx.listener(|p, ev: &MouseDownEvent, window, cx| p.right_click(ev, window, cx)))
+            .on_mouse_move(cx.listener(|p, ev: &MouseMoveEvent, _, cx| p.mouse_move(ev, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|p, _, _, _| p.dragging = false))
             .relative()
             .child(
                 list(self.list.clone(), move |ix, _window, _cx| {
@@ -451,6 +1025,8 @@ impl Render for Preview {
                     .ok();
                 })
             })
+            .children(outline)
+            .children(menu)
     }
 }
 
@@ -485,10 +1061,10 @@ fn render_block(
                 .line_height(px(size * 1.3))
                 .text_color(t.md_heading)
                 .font_weight(FontWeight::BOLD)
-                .child(ctx.inline(id, text, true, weak))
+                .child(ctx.inline(id, (ix, 0), text, true, weak))
                 .into_any_element()
         }
-        BlockKind::Paragraph(inl) => div().w_full().py(px(5. * s)).child(ctx.inline(id, inl, false, weak)).into_any_element(),
+        BlockKind::Paragraph(inl) => div().w_full().py(px(5. * s)).child(ctx.inline(id, (ix, 0), inl, false, weak)).into_any_element(),
         BlockKind::ListItem { marker, text } => {
             let marker_el: AnyElement = match marker {
                 // bullets are small line icons, not dots
@@ -536,13 +1112,13 @@ fn render_block(
                 .pl(indent + px(6.))
                 .py(px(2. * s))
                 .child(marker_el)
-                .child(div().flex_1().min_w(px(0.)).when(done, |d| d.text_color(t.text_muted)).child(ctx.inline(id, text, false, weak)))
+                .child(div().flex_1().min_w(px(0.)).when(done, |d| d.text_color(t.text_muted)).child(ctx.inline(id, (ix, 0), text, false, weak)))
                 .into_any_element()
         }
-        BlockKind::Code { lang, text } => div().w_full().py(px(6. * s)).pl(indent).child(ctx.code_block(lang, text)).into_any_element(),
+        BlockKind::Code { lang, text } => div().w_full().py(px(6. * s)).pl(indent).child(ctx.code_block((ix, 0), lang, text)).into_any_element(),
         BlockKind::Table { aligns, header, rows } => {
             let cols = header.len().max(1);
-            let cell = |inl: &Inline, col: usize, head: bool, key: u64| {
+            let cell = |inl: &Inline, col: usize, head: bool, key: u64, unit: u32| {
                 let a = aligns.get(col).copied().unwrap_or(Align::None);
                 div()
                     .flex_1()
@@ -554,12 +1130,12 @@ fn render_block(
                     .when(a == Align::Center, |d| d.flex().justify_center())
                     .when(a == Align::Right, |d| d.flex().justify_end())
                     .when(head, |d| d.font_weight(FontWeight::BOLD))
-                    .child(ctx.inline(ElementId::NamedInteger("cell".into(), key), inl, head, weak))
+                    .child(ctx.inline(ElementId::NamedInteger("cell".into(), key), (ix, unit), inl, head, weak))
             };
             let mut table = div().w_full().flex().flex_col().border_1().border_color(t.md_table_border).rounded(px(6.)).overflow_hidden();
             let mut hr = div().flex().flex_row().w_full().bg(t.md_table_head_bg).border_b_1().border_color(t.md_table_border);
             for (c, h) in header.iter().enumerate() {
-                hr = hr.child(cell(h, c, true, (ix as u64) << 20 | c as u64));
+                hr = hr.child(cell(h, c, true, (ix as u64) << 20 | c as u64, c as u32));
             }
             table = table.child(hr);
             for (r, row) in rows.iter().enumerate() {
@@ -567,7 +1143,7 @@ fn render_block(
                 for c in 0..cols {
                     let empty = Inline::default();
                     let inl = row.get(c).unwrap_or(&empty);
-                    rr = rr.child(cell(inl, c, false, (ix as u64) << 20 | ((r as u64 + 1) << 8) | c as u64));
+                    rr = rr.child(cell(inl, c, false, (ix as u64) << 20 | ((r as u64 + 1) << 8) | c as u64, ((r + 1) * cols + c) as u32));
                 }
                 table = table.child(rr);
             }
@@ -591,7 +1167,28 @@ fn render_block(
                     }
                     None => image.max_w_full().max_h(px(IMAGE_MAX_H)).into_any_element(),
                 };
-                div().w_full().py(px(6.)).pl(indent).child(body).into_any_element()
+                let (u1, u2, w1, w2) = (url.clone(), url.clone(), weak.clone(), weak.clone());
+                div()
+                    .w_full()
+                    .py(px(6.))
+                    .pl(indent)
+                    .child(
+                        div()
+                            .id(ElementId::NamedInteger("img".into(), ix as u64))
+                            .cursor_pointer()
+                            .on_click(move |ev, _, cx| {
+                                if ev.click_count() == 1 {
+                                    let u = u1.clone();
+                                    w1.update(cx, |_, cx| cx.emit(PreviewEvent::OpenLink(u))).ok();
+                                }
+                            })
+                            .on_mouse_down(MouseButton::Right, move |_, _, cx| {
+                                let u = u2.clone();
+                                w2.update(cx, |p, _| p.pending_image = Some(u)).ok();
+                            })
+                            .child(body),
+                    )
+                    .into_any_element()
             }
             _ => div()
                 .w_full()
@@ -629,7 +1226,7 @@ fn render_block(
                     .text_size(px(12. * s))
                     .font_family(ctx.code_font.clone())
                     .text_color(t.text_muted)
-                    .child(SharedString::from(h.clone())),
+                    .child(ctx.plain((ix, 0), h, ctx.code_font.clone(), t.text_muted)),
             )
             .into_any_element(),
         BlockKind::FootnoteDef { label, text } => div()
@@ -641,7 +1238,7 @@ fn render_block(
             .text_size(px(12.5 * s))
             .text_color(t.text_muted)
             .child(SharedString::from(format!("[{label}]")))
-            .child(div().flex_1().min_w(px(0.)).child(ctx.inline(id, text, false, weak)))
+            .child(div().flex_1().min_w(px(0.)).child(ctx.inline(id, (ix, 0), text, false, weak)))
             .into_any_element(),
     };
     // block quotes / callouts: a bar per nesting level
@@ -678,7 +1275,7 @@ fn render_block(
         .text_size(px(15. * s))
         .line_height(px(24. * s))
         .when(ix == 0, |d| d.pt(px(14.)))
-        .child(div().w_full().max_w(max_w).child(el))
+        .child(div().w_full().max_w(max_w).cursor_text().child(el))
         .into_any_element()
 }
 

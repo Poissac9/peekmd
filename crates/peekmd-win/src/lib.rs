@@ -3,6 +3,7 @@
 //! Every function is a no-op (or returns a neutral value) on non-Windows targets.
 
 pub mod capture;
+pub mod clipboard;
 pub mod instance;
 pub mod register;
 pub mod net;

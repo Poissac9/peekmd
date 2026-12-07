@@ -18,6 +18,7 @@ mod bench;
 mod editor;
 mod icons;
 mod input;
+mod menu;
 mod preview;
 mod session;
 mod scrollbar;
@@ -176,6 +177,7 @@ fn main() {
     app.run(move |cx: &mut App| {
         bench::note("run_callback_ms_since_main", bench::since_main());
         editor::bind_keys(cx);
+        preview::bind_keys(cx);
         input::bind_keys(cx);
         workspace::bind_keys(cx);
 

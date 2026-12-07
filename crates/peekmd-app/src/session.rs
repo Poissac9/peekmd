@@ -52,6 +52,8 @@ pub struct Session {
     pub recent: Vec<PathBuf>,
     pub ui: UiState,
     pub window: Option<WindowState>,
+    /// view (editor / split / viewer) last used for each file, most recent first
+    pub file_views: Vec<(PathBuf, crate::settings::PreviewMode)>,
 }
 
 pub fn session_path() -> PathBuf {
@@ -78,6 +80,12 @@ impl Session {
         if let Ok(b) = serde_json::to_vec_pretty(self) {
             let _ = peekmd_core::document::write_atomic(&session_path(), &b);
         }
+    }
+
+    pub fn remember_view(&mut self, p: PathBuf, v: crate::settings::PreviewMode) {
+        self.file_views.retain(|(q, _)| q != &p);
+        self.file_views.insert(0, (p, v));
+        self.file_views.truncate(500);
     }
 
     pub fn push_recent(&mut self, p: PathBuf) {

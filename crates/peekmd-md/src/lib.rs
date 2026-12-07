@@ -247,7 +247,8 @@ impl<'s> Builder<'s> {
         self.stack.iter().filter(|c| matches!(c, Container::List { .. })).count() as u8
     }
 
-    fn emit(&mut self, kind: BlockKind, src: Range<usize>) {
+    fn emit(&mut self, mut kind: BlockKind, src: Range<usize>) {
+        autolink_kind(&mut kind);
         let end = src.end.saturating_sub(1).max(src.start);
         let lines = (self.lines.line_of(src.start), self.lines.line_of(end));
         let depth = self.depth();
@@ -672,6 +673,110 @@ fn html_images(h: &str) -> Vec<(String, String)> {
         from = tag_end;
     }
     out
+}
+
+/// Bare `https://`, `http://` and `www.` addresses in text become links, like GitHub renders
+/// them (pulldown-cmark only links `<...>` autolinks).
+fn autolink_kind(kind: &mut BlockKind) {
+    match kind {
+        BlockKind::Heading { text, .. } | BlockKind::Paragraph(text) | BlockKind::ListItem { text, .. } | BlockKind::FootnoteDef { text, .. } => autolink(text),
+        BlockKind::Table { header, rows, .. } => {
+            header.iter_mut().for_each(autolink);
+            rows.iter_mut().flatten().for_each(autolink);
+        }
+        _ => {}
+    }
+}
+
+/// Byte ranges of bare URLs in `t`.
+pub fn find_urls(t: &str) -> Vec<Range<usize>> {
+    let b = t.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &t[i..];
+        let starts = rest.starts_with("https://") || rest.starts_with("http://") || rest.starts_with("www.");
+        let boundary = i == 0 || !(b[i - 1].is_ascii_alphanumeric() || b[i - 1] == b'/' || b[i - 1] == b'@');
+        if starts && boundary {
+            let mut j = i;
+            while j < b.len() && !b[j].is_ascii_whitespace() && b[j] != b'<' && b[j] != b'>' && b[j] != b'"' && b[j] != b'`' {
+                j += 1;
+            }
+            // trailing punctuation belongs to the sentence; a ')' only when unbalanced
+            while j > i {
+                let c = b[j - 1];
+                if matches!(c, b'.' | b',' | b';' | b':' | b'!' | b'?' | b'\'' | b'*' | b'_' | b'~') {
+                    j -= 1;
+                } else if c == b')' && t[i..j].matches('(').count() < t[i..j].matches(')').count() {
+                    j -= 1;
+                } else {
+                    break;
+                }
+            }
+            let min = i + if rest.starts_with("www.") { 5 } else { 9 };
+            if j >= min {
+                out.push(i..j);
+                i = j;
+                continue;
+            }
+        }
+        i += rest.chars().next().map(|c| c.len_utf8()).unwrap_or(1);
+    }
+    out
+}
+
+fn autolink(inl: &mut Inline) {
+    if !inl.text.contains("http") && !inl.text.contains("www.") {
+        return;
+    }
+    let urls: Vec<Range<usize>> = find_urls(&inl.text)
+        .into_iter()
+        .filter(|u| {
+            !inl.spans.iter().any(|s| s.range.start < u.end && u.start < s.range.end && (s.style.has(Style::LINK) || s.style.has(Style::CODE) || s.style.has(Style::MATH)))
+        })
+        .collect();
+    if urls.is_empty() {
+        return;
+    }
+    // spans may leave gaps of unstyled text; make every byte covered first
+    let mut full: Vec<Span> = Vec::with_capacity(inl.spans.len() + 2);
+    let mut pos = 0;
+    for s in &inl.spans {
+        if s.range.start > pos {
+            full.push(Span { range: pos..s.range.start, style: Style::default(), link: None });
+        }
+        full.push(s.clone());
+        pos = s.range.end;
+    }
+    if pos < inl.text.len() {
+        full.push(Span { range: pos..inl.text.len(), style: Style::default(), link: None });
+    }
+    let mut ixs = Vec::with_capacity(urls.len());
+    for u in &urls {
+        let s = &inl.text[u.clone()];
+        inl.links.push(if s.starts_with("www.") { format!("https://{s}") } else { s.to_string() });
+        ixs.push(inl.links.len() - 1);
+    }
+    let mut out: Vec<Span> = Vec::with_capacity(full.len() + urls.len() * 2);
+    for s in full {
+        let mut a = s.range.start;
+        while a < s.range.end {
+            let hit = urls.iter().position(|u| u.start <= a && a < u.end);
+            let (b, style, link) = match hit {
+                Some(k) => (urls[k].end.min(s.range.end), Style(s.style.0 | Style::LINK), Some(ixs[k])),
+                None => {
+                    let next = urls.iter().filter(|u| u.start > a).map(|u| u.start).min().unwrap_or(usize::MAX);
+                    (next.min(s.range.end), s.style, s.link)
+                }
+            };
+            match out.last_mut() {
+                Some(l) if l.style == style && l.link == link && l.range.end == a => l.range.end = b,
+                _ => out.push(Span { range: a..b, style, link }),
+            }
+            a = b;
+        }
+    }
+    inl.spans = out;
 }
 
 /// Parse a whole document. Pure function; run it on a worker thread.

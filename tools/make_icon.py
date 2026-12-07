@@ -1,8 +1,8 @@
 """Builds assets/peekmd.ico (16-256 px) and assets/peekmd.png from assets/peekmd-source.png.
 
-The source is a 1024 px transparent PNG made with GPT Image 2.6 (fal.ai,
-openai/gpt-image-2.6/flare/text-to-image, background "transparent") from the prompt in
-tools/icon_prompt.md. This script crops it to the artwork, centres it on a square
+The source is a 1024 px transparent PNG made with GPT Image 2.6 Flare Edit (fal.ai,
+openai/gpt-image-2.6/flare/edit, background "transparent") from the RustyFiles icon and the
+prompt in tools/icon_prompt.md. This script crops it to the artwork, centres it on a square
 transparent canvas so the document fills the icon's height, and writes every Windows size.
 Small sizes get a light unsharp mask so the bolt edge stays crisp.
 

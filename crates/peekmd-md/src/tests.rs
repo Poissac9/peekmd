@@ -130,3 +130,14 @@ fn big_doc_parses_fast_enough() {
     assert_eq!(d.toc.len(), 5000);
     eprintln!("parsed {} KB into {} blocks in {:?}", s.len() / 1024, d.blocks.len(), el);
 }
+
+#[test]
+fn bare_urls_become_links() {
+    let d = parse("See https://example.com/a_b_c, and www.rust-lang.org. Also (https://x.org/p) `https://no.code` [t](https://y)\n");
+    let BlockKind::Paragraph(inl) = &d.blocks[0].kind else { panic!() };
+    assert_eq!(inl.links, ["https://y", "https://example.com/a_b_c", "https://www.rust-lang.org", "https://x.org/p"]);
+    let linked: Vec<&str> = inl.spans.iter().filter(|s| s.style.has(Style::LINK)).map(|s| &inl.text[s.range.clone()]).collect();
+    assert_eq!(linked, ["https://example.com/a_b_c", "www.rust-lang.org", "https://x.org/p", "t"]);
+    let code = inl.spans.iter().find(|s| s.style.has(Style::CODE)).unwrap();
+    assert!(!code.style.has(Style::LINK));
+}

@@ -53,17 +53,25 @@ the palette) opens it again. Each switch does one thing and can be turned off ag
   - grouped undo/redo
   - find/replace with case, whole-word and regex options, on a worker thread
   - go to line
-  - tabs
-  - session restore
+  - tabs; right-click a tab for New tab, Close tab, Close other tabs, Close tabs to the right
+  - session restore; each file reopens in the view it was last read in (viewer, split or
+    editor)
   - crash recovery of unsaved buffers every 3 s
   - optional autosave
   - encoding and line endings preserved byte for byte
 - **Markdown:**
   - GFM tables, task lists (click to toggle), strikethrough, footnotes, `> [!NOTE]` callouts
   - code highlighting
-  - lazy-loaded local images
-  - clickable links and heading anchors
-  - outline sidebar
+  - lazy-loaded local images; click one to open it
+  - clickable links and heading anchors; bare `https://` and `www.` addresses become links
+  - select text with the mouse (double-click a word, triple-click a paragraph) and copy it
+  - right-click menu in the viewer: Copy, Select all, Open/Copy link, Open image, Copy image
+    (as a bitmap and PNG, so it pastes into Paint, Word, browsers and chat apps), Copy image
+    address
+  - arrow keys, Page Up/Down, Space and Home/End scroll the viewer
+  - floating outline: a dash per heading on the viewer's right edge (the current section in
+    the accent colour); hover it for the list of headings, click one to jump there
+  - outline sidebar; the × on an Open or Recent entry closes that file (Recent forgets it)
   - Zen mode (F11)
 - **Large-file mode:**
   - memory-mapped, read-only above 512 MiB
@@ -88,6 +96,8 @@ the palette) opens it again. Each switch does one thing and can be turned off ag
 |---|---|
 | Ctrl+O / Ctrl+S / Ctrl+Shift+S | Open / Save / Save as |
 | Ctrl+N or Ctrl+T, Ctrl+W | New tab, close tab |
+| ↑ / ↓, Page Up / Page Down, Space, Home / End (viewer) | Scroll the Markdown viewer |
+| Ctrl+C, Ctrl+A (viewer) | Copy the selected text, select all |
 | Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab |
 | Ctrl+F, Ctrl+H, F3 / Shift+F3 | Find, replace, next / previous match |
 | Ctrl+G | Go to line |

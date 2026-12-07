@@ -157,8 +157,9 @@ gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI over
 
 ### App icon
 
-`assets/peekmd-source.png` is a 1024 px transparent render from GPT Image 2.6 (fal.ai); the
-model, settings and full prompt are in `tools/icon_prompt.md`. `tools/make_icon.py` crops it
+`assets/peekmd-source.png` is a 1024 px transparent edit, made with GPT Image 2.6 Flare Edit
+(fal.ai), of the RustyFiles icon: the same orange bolt and charcoal material on a document
+sheet instead of a folder. The model, settings and full prompt are in `tools/icon_prompt.md`. `tools/make_icon.py` crops it
 to the visible pixels, centres it on a square transparent canvas so the document fills the
 icon edge to edge (no tile, like the other Windows 11 app icons), and writes
 `assets/peekmd.ico` (16 to 256 px, sharpened at 48 px and below) plus a 512 px PNG.
@@ -191,6 +192,28 @@ stretched under a 45% scrim, and linear sampling smooths it further. The card is
 once the copy is ready (or failed, then a near-opaque scrim), so the copy never contains
 the card. gpui's `Exited` drop event now refreshes the window so the card goes away when
 the drag leaves.
+
+### Viewer selection, menus and outline
+
+The Markdown viewer draws text with GPUI's `StyledText`, which has no selection of its own.
+Each text piece (a paragraph, heading, list item, table cell, code block) registers its
+`TextLayout` while the list renders it, keyed by (block, piece). Mouse down/drag hit-tests
+those layouts (`index_for_position`; patch 11 adds `TextLayout::try_bounds` so pieces that
+were only measured are skipped), and the selection is painted by splitting the text runs and
+giving the selected part the theme's selection background. Copy reads the text from the
+parsed document, not from the screen, so a selection that runs past the visible blocks still
+copies in full. Bare URLs are linked in `peekmd-md` after parsing (pulldown-cmark only links
+`<...>` autolinks).
+
+The right-click menus (`peekmd-app/src/menu.rs`) take the shape of Windows 11's text menu (a
+row of icon buttons, then icon, label and shortcut rows with separators) and the command
+palette's card, radii and colours. Copy image decodes the picture on a worker thread and puts
+it on the clipboard twice, as `CF_DIB` (composited on white, for Paint and Office) and as the
+registered `PNG` format (keeps transparency) (`peekmd-win/src/clipboard.rs`).
+
+The floating outline is drawn by the viewer itself from the parsed heading list: dashes
+while idle, the heading card while hovered. Neither state costs anything per scroll frame
+beyond finding the current heading.
 
 ### Diagnostics
 

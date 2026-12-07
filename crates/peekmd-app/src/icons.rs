@@ -84,6 +84,12 @@ pub fn icon_svg(name: &str) -> Option<&'static str> {
         "tail" => svg!(r#"<path d="M12 4v13M6.5 11.5L12 17l5.5-5.5"/><path d="M5 20.5h14"/>"#),
         "jump" => svg!(r#"<path d="M4 12h12M12 7l5 5-5 5"/><path d="M20 5v14"/>"#),
         "lock" => svg!(r#"<rect x="5" y="10.5" width="14" height="10" rx="2"/><path d="M8 10.5V7.5a4 4 0 0 1 8 0v3"/>"#),
+        "trash" => svg!(r#"<path d="M4 7h16M10 11v6M14 11v6"/><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12"/><path d="M9 7V4.5h6V7"/>"#),
+        "select-all" => svg!(r#"<path d="M5 4h2M11 4h2M17 4h2M5 20h2M11 20h2M17 20h2M4 8v2M4 14v2M20 8v2M20 14v2"/><path d="M8.5 9.5h7M8.5 14.5h5"/>"#),
+        "tabs-x" => svg!(r#"<rect x="3.5" y="6.5" width="13" height="13" rx="2.5"/><path d="M7.5 6.5V5.5a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2h-2"/><path d="M7.8 10.8l4.4 4.4M12.2 10.8l-4.4 4.4"/>"#),
+        "tabs-right" => svg!(r#"<rect x="3.5" y="5" width="9" height="14" rx="2"/><path d="M16 8l4 4-4 4M20 12h-4"/>"#),
+        "image-copy" => svg!(r#"<rect x="8" y="8" width="12.5" height="12.5" rx="2"/><path d="M20.5 17l-4-4-6 7"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/>"#),
+        "outline" => svg!(r#"<path d="M4 6h3M4 12h3M4 18h3M10 6h10M13 12h7M13 18h7"/>"#),
         "bolt" => svg!(r#"<path d="M13 2.5L4.5 13.5H11l-1 8 8.5-11H12z" fill="black"/>"#),
         _ => return None,
     })

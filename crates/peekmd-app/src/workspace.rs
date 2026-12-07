@@ -150,6 +150,8 @@ pub struct Workspace {
     setup_open: bool,
     /// the user picked a Markdown view at least once (otherwise the viewer is the default)
     view_chosen: bool,
+    /// right-click menu of a tab: (tab index, window position)
+    tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
     setup_reg: SetupRegistry,
     window_state: Option<WindowState>,
     find_open: bool,
@@ -241,6 +243,7 @@ impl Workspace {
             tools: session.ui.tools,
             setup_open: !session.ui.setup_closed,
             view_chosen: session.ui.view_chosen,
+            tab_menu: None,
             setup_reg: if session.ui.setup_closed { SetupRegistry::default() } else { SetupRegistry::read() },
             window_state: session.window.clone(),
             settings,
@@ -277,8 +280,19 @@ impl Workspace {
             ws.add_tab(Document::empty(), window, cx);
         }
         ws.active = 0;
+        ws.apply_file_view(cx);
         ws.focus_editor(window, cx);
         ws
+    }
+
+    /// Show the active file in the view it was last read in (viewer, split or editor).
+    fn apply_file_view(&mut self, cx: &mut Context<Self>) {
+        let path = self.tabs.get(self.active).and_then(|t| t.editor.read(cx).doc.path.clone());
+        if let Some(p) = path {
+            if let Some((_, v)) = self.session.file_views.iter().find(|(q, _)| same_path(q, &p)) {
+                self.view = *v;
+            }
+        }
     }
 
     /// Work that is not needed for the first frame: file watcher, timers.
@@ -424,8 +438,16 @@ impl Workspace {
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
         // the editor is hidden in viewer mode and behind the Quick setup dialog: keys go to
         // the window then (Esc, shortcuts), not to an invisible text field
-        if self.setup_open || (self.view == PreviewMode::Preview && self.is_markdown_tab(cx)) {
+        if self.setup_open {
             window.focus(&self.focus);
+            return;
+        }
+        if self.view == PreviewMode::Preview && self.is_markdown_tab(cx) {
+            // the viewer takes the keys: arrows scroll, Ctrl+C copies the selection
+            match self.tabs.get(self.active).and_then(|t| t.preview.clone()) {
+                Some(p) => window.focus(&p.read(cx).focus),
+                None => window.focus(&self.focus),
+            }
             return;
         }
         if let Some(e) = self.active_editor() {
@@ -440,6 +462,7 @@ impl Workspace {
             if self.find_open {
                 self.push_query(cx);
             }
+            self.apply_file_view(cx);
             self.focus_editor(window, cx);
             self.save_session(cx);
             cx.notify();
@@ -481,6 +504,7 @@ impl Workspace {
             self.session.push_recent(p.clone());
             self.watch(p);
         }
+        self.apply_file_view(cx);
         self.focus_editor(window, cx);
         self.save_session(cx);
         self.fire_warm_probe(window);
@@ -532,6 +556,19 @@ impl Workspace {
             return;
         }
         self.remove_tab(ix, window, cx);
+    }
+
+    /// The × on a Recent entry: forget the file and close its tab if it is open.
+    fn close_recent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.session.recent.retain(|r| !same_path(r, &path));
+        let open = self.tabs.iter().position(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|p| same_path(p, &path)));
+        match open {
+            Some(ix) => self.close_tab(ix, window, cx),
+            None => {
+                self.save_session(cx);
+                cx.notify();
+            }
+        }
     }
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
@@ -667,6 +704,7 @@ impl Workspace {
             tabs,
             active: self.active,
             recent: self.session.recent.clone(),
+            file_views: self.session.file_views.clone(),
             ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), view_chosen: self.view_chosen, zen: self.zen, zoom: Some(self.zoom), tools: self.tools, setup_closed: !self.setup_open },
             window: self.window_state.clone(),
         }
@@ -837,7 +875,14 @@ impl Workspace {
                     }
                 });
             }
+            PreviewEvent::KeyScrolled(line) => {
+                if self.settings.sync_scroll {
+                    let line = *line;
+                    editor.update(cx, |e, cx| e.scroll_to_line_f(line, cx));
+                }
+            }
             PreviewEvent::OpenLink(url) => self.open_link(ix, url.clone(), window, cx),
+            PreviewEvent::Notice(msg) => self.show_toast(msg.clone(), cx),
         }
     }
 
@@ -1348,13 +1393,17 @@ impl Workspace {
     fn set_view(&mut self, v: PreviewMode, window: &mut Window, cx: &mut Context<Self>) {
         self.view = v;
         self.view_chosen = true;
-        self.save_session(cx);
-        if v == PreviewMode::Preview {
-            window.focus(&self.focus);
-        } else {
-            self.focus_editor(window, cx);
+        // remembered per file; new files open in the last view picked
+        if let Some(p) = self.active_path(cx) {
+            self.session.remember_view(p, v);
         }
+        self.save_session(cx);
+        self.focus_editor(window, cx);
         cx.notify();
+    }
+
+    fn active_path(&self, cx: &App) -> Option<PathBuf> {
+        self.tabs.get(self.active).and_then(|t| t.editor.read(cx).doc.path.clone())
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1430,6 +1479,10 @@ impl Workspace {
                     .when(!active, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
                     .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)))
+                    .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                        this.tab_menu = Some((ix, ev.position));
+                        cx.notify();
+                    }))
                     .child(icon(ico, t.folder, 15.))
                     .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(name)))
                     .child(
@@ -1600,10 +1653,75 @@ impl Workspace {
             .child(self.icon_button("palette", "command", self.overlay == Overlay::Palette).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_overlay(Overlay::Palette, window, cx))))
     }
 
+    /// Close every tab after `ix` (right to left, so indices stay valid; unsaved ones ask).
+    fn close_tabs_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        for j in (ix + 1..self.tabs.len()).rev() {
+            self.close_tab(j, window, cx);
+        }
+    }
+
+    fn close_other_tabs(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_tabs_right(ix, window, cx);
+        for j in (0..ix.min(self.tabs.len())).rev() {
+            self.close_tab(j, window, cx);
+        }
+    }
+
+    fn render_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (ix, pos) = self.tab_menu?;
+        if ix >= self.tabs.len() {
+            return None;
+        }
+        let n = self.tabs.len();
+        let w = cx.weak_entity();
+        let act = |f: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
+            let w = w.clone();
+            move |window: &mut Window, cx: &mut App| {
+                w.update(cx, |this, cx| f(this, ix, window, cx)).ok();
+            }
+        };
+        let entries = vec![
+            crate::menu::item("plus", "New tab", "Ctrl+N", true, act(|this, _, window, cx| {
+                this.add_tab(Document::empty(), window, cx);
+                this.focus_editor(window, cx);
+            })),
+            crate::menu::item("x", "Close tab", "Ctrl+W", true, act(|this, ix, window, cx| this.close_tab(ix, window, cx))),
+            crate::menu::Entry::Separator,
+            crate::menu::item("tabs-x", "Close other tabs", "", n > 1, act(|this, ix, window, cx| this.close_other_tabs(ix, window, cx))),
+            crate::menu::item("tabs-right", "Close tabs to the right", "", ix + 1 < n, act(|this, ix, window, cx| this.close_tabs_right(ix, window, cx))),
+        ];
+        let dismiss: crate::menu::Handler = std::rc::Rc::new(move |_, cx| {
+            w.update(cx, |this, cx| {
+                this.tab_menu = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        Some(crate::menu::render("tab-menu", &self.theme, pos, 270., entries, dismiss))
+    }
+
+    /// The small × at the end of a sidebar row, shown while the row is hovered.
+    fn row_close(&self, id: impl Into<gpui::ElementId>, tip_dirty: bool) -> gpui::Stateful<gpui::Div> {
+        let t = &self.theme;
+        div()
+            .id(id.into())
+            .size(px(20.))
+            .flex_none()
+            .rounded(px(5.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .opacity(0.)
+            .group_hover("srow", |s| s.opacity(1.))
+            .hover(|s| s.bg(t.chrome_hover))
+            .child(icon(if tip_dirty { "pen" } else { "x" }, if tip_dirty { t.accent } else { t.text_faint }, 12.))
+    }
+
     fn sidebar_row(&self, id: impl Into<gpui::ElementId>, ico: &'static str, ico_color: Rgba, label: String, selected: bool, indent: f32) -> gpui::Stateful<gpui::Div> {
         let t = &self.theme;
         div()
             .id(id.into())
+            .group("srow")
             .flex()
             .flex_row()
             .items_center()
@@ -1617,8 +1735,8 @@ impl Workspace {
             .border_color(gpui::transparent_black())
             .when(selected, |d| d.bg(t.sel_item_bg).border_color(t.sel_item_border).text_color(t.text))
             .when(!selected, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
-            .child(icon(ico, ico_color, 15.))
-            .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(label)))
+            .child(div().flex_none().child(icon(ico, ico_color, 15.)))
+            .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(label)))
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1660,15 +1778,27 @@ impl Workspace {
             let e = tab.editor.read(cx);
             let ico = if e.doc.is_dirty() { "pen" } else if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
             let label = file_title(&e.doc.path);
-            col = col.child(self.sidebar_row(("open", ix), ico, t.folder, label, ix == self.active, 0.).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx))));
+            col = col.child(
+                self.sidebar_row(("open", ix), ico, t.folder, label, ix == self.active, 0.)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
+                    .child(self.row_close(("open-close", ix), false).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.close_tab(ix, window, cx)
+                    }))),
+            );
         }
         if !self.session.recent.is_empty() {
             col = col.child(header("RECENT"));
             for (i, p) in self.session.recent.iter().take(8).enumerate() {
                 let path = p.clone();
+                let path2 = p.clone();
                 col = col.child(
                     self.sidebar_row(("recent", i), "clock", t.icon, file_title(&Some(p.clone())), false, 0.)
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_path(path.clone(), window, cx))),
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_path(path.clone(), window, cx)))
+                        .child(self.row_close(("recent-close", i), false).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.close_recent(path2.clone(), window, cx)
+                        }))),
                 );
             }
         }
@@ -2333,6 +2463,9 @@ impl Render for Workspace {
         }
         if let Some(o) = self.render_overlay(cx) {
             root = root.child(o);
+        }
+        if let Some(m) = self.render_tab_menu(cx) {
+            root = root.child(m);
         }
         if self.setup_open {
             let t = &self.theme;

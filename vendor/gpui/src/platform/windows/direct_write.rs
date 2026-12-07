@@ -189,7 +189,9 @@ impl DirectWriteTextSystem {
             let mut result = std::mem::zeroed();
             components
                 .factory
-                .GetSystemFontCollection(false, &mut result, true)?;
+                // PeekMD patch: don't force a font-directory rescan on every launch (~40-60 ms);
+                // the font cache service already tracks installed fonts.
+                .GetSystemFontCollection(false, &mut result, false)?;
             result.unwrap()
         };
         let custom_font_set = unsafe { components.builder.CreateFontSet()? };

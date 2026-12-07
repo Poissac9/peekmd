@@ -376,6 +376,12 @@ impl WindowsWindow {
             disable_direct_composition,
             directx_devices,
         } = creation_info;
+        let t0 = std::time::Instant::now();
+        let tr = |l: &str| {
+            if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() {
+                eprintln!("[gpui] window {l} {:?}", t0.elapsed());
+            }
+        };
         register_window_class(icon);
         let hide_title_bar = params
             .titlebar
@@ -457,8 +463,16 @@ impl WindowsWindow {
         // so check the inner result first.
         let this = context.inner.take().unwrap()?;
         let hwnd = creation_result?;
-
-        register_drag_drop(&this)?;
+        tr("CreateWindowExW");
+        // PeekMD patch: OLE drag-drop registration costs a few ms; do it after the first frame.
+        {
+            let inner = this.clone();
+            this.executor
+                .spawn(async move {
+                    register_drag_drop(&inner).log_err();
+                })
+                .detach();
+        }
         configure_dwm_dark_mode(hwnd, appearance);
         this.state.borrow_mut().border_offset.update(hwnd)?;
         let placement = retrieve_window_placement(
@@ -468,8 +482,10 @@ impl WindowsWindow {
             this.state.borrow().scale_factor,
             this.state.borrow().border_offset,
         )?;
+        tr("placement");
         if params.show {
             unsafe { SetWindowPlacement(hwnd, &placement)? };
+            tr("SetWindowPlacement");
         } else {
             this.state.borrow_mut().initial_placement = Some(WindowOpenStatus {
                 placement,

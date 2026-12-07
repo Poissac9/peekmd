@@ -14,6 +14,7 @@ use windows::Win32::{
         },
         Dxgi::{
             CreateDXGIFactory2, DXGI_CREATE_FACTORY_DEBUG, DXGI_CREATE_FACTORY_FLAGS,
+            DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE, DXGI_GPU_PREFERENCE_MINIMUM_POWER,
             IDXGIAdapter1, IDXGIFactory6,
         },
     },
@@ -48,7 +49,50 @@ pub(crate) struct DirectXDevices {
     pub(crate) device_context: ID3D11DeviceContext,
 }
 
+/// PeekMD patch ("WARP first frame"): hardware D3D11 device creation costs 50-90 ms on the
+/// machines we measured (driver load, power-state wake). WARP, the software rasterizer,
+/// is ready in ~20 ms. We start on WARP, create the hardware device on a helper thread, and the
+/// vsync thread swaps it in (through the existing device-lost path) right after the first
+/// frames. Set PEEKMD_NO_WARP_START=1 to start directly on the hardware device.
+pub(crate) static WARP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static HW_DEVICES: std::sync::Mutex<Option<DirectXDevices>> = std::sync::Mutex::new(None);
+
+pub(crate) fn take_hardware_devices() -> Option<DirectXDevices> {
+    HW_DEVICES.lock().ok()?.take()
+}
+
 impl DirectXDevices {
+    pub(crate) fn new_fast_start() -> Result<Self> {
+        if std::env::var_os("PEEKMD_NO_WARP_START").is_some() {
+            return Self::new();
+        }
+        let warp = (|| -> Result<Self> {
+            let debug_layer_available = check_debug_layer_available();
+            let dxgi_factory = get_dxgi_factory(debug_layer_available)?;
+            let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumWarpAdapter()? };
+            let mut context: Option<ID3D11DeviceContext> = None;
+            let mut feature_level = D3D_FEATURE_LEVEL::default();
+            let device = get_device(&adapter, Some(&mut context), Some(&mut feature_level), debug_layer_available)?;
+            Ok(Self { adapter, dxgi_factory, device, device_context: context.unwrap() })
+        })();
+        match warp {
+            Ok(d) => {
+                WARP_ACTIVE.store(true, std::sync::atomic::Ordering::Release);
+                // Start the hardware device only now: D3D11CreateDevice calls serialize, and
+                // the WARP one must not queue behind a slow driver load.
+                let _ = std::thread::Builder::new().name("d3d-hw-init".into()).spawn(|| {
+                    if let Ok(d) = DirectXDevices::new() {
+                        if let Ok(mut slot) = HW_DEVICES.lock() {
+                            *slot = Some(d);
+                        }
+                    }
+                });
+                Ok(d)
+            }
+            Err(_) => Self::new(),
+        }
+    }
+
     pub(crate) fn new() -> Result<Self> {
         let debug_layer_available = check_debug_layer_available();
         let dxgi_factory =
@@ -102,8 +146,26 @@ fn get_adapter_and_device(
     debug_layer_available: bool,
 ) -> Result<(IDXGIAdapter1, ID3D11Device, ID3D11DeviceContext)> {
     let mut last_err = None;
+    // PeekMD patch: on hybrid-graphics laptops adapter 0 is often the discrete GPU, which sits
+    // in a low-power state and takes 50-80 ms to wake for device creation. A text editor wants
+    // the integrated GPU (it already drives the panel and is always awake). Set
+    // PEEKMD_GPU=high-performance to get the old behaviour.
+    let pref = match std::env::var("PEEKMD_GPU").as_deref() {
+        Ok("high-performance") => DXGI_GPU_PREFERENCE_HIGH_PERFORMANCE,
+        _ => DXGI_GPU_PREFERENCE_MINIMUM_POWER,
+    };
     for adapter_index in 0.. {
-        let adapter: IDXGIAdapter1 = unsafe { dxgi_factory.EnumAdapters(adapter_index)?.cast()? };
+        let adapter: IDXGIAdapter1 = unsafe {
+            match dxgi_factory.EnumAdapterByGpuPreference::<IDXGIAdapter1>(adapter_index, pref) {
+                Ok(a) => a,
+                Err(_) => dxgi_factory.EnumAdapters(adapter_index)?.cast()?,
+            }
+        };
+        if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() {
+            if let Ok(desc) = unsafe { adapter.GetDesc1() } {
+                eprintln!("[gpui] adapter {}: {}", adapter_index, String::from_utf16_lossy(&desc.Description).trim_matches(char::from(0)));
+            }
+        }
         let mut context: Option<ID3D11DeviceContext> = None;
         let mut feature_level = D3D_FEATURE_LEVEL::default();
         match get_device(

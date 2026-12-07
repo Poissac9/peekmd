@@ -3169,6 +3169,9 @@ dependencies = [
 [[package]]
 name = "peekbench"
 version = "0.1.0"
+dependencies = [
+ "windows",
+]
 
 [[package]]
 name = "peekmd-app"

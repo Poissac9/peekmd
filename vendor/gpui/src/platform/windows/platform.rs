@@ -100,10 +100,10 @@ impl WindowsPlatform {
             use windows::Win32::Graphics::DirectWrite::*;
             if let Ok(f) = DWriteCreateFactory::<IDWriteFactory5>(DWRITE_FACTORY_TYPE_SHARED) {
                 let mut c = None;
-                let _ = f.GetSystemFontCollection(false, &mut c, true);
+                let _ = f.GetSystemFontCollection(false, &mut c, false);
             }
         });
-        let directx_devices = DirectXDevices::new().context("Creating DirectX devices")?;
+        let directx_devices = DirectXDevices::new_fast_start().context("Creating DirectX devices")?;
         if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() { eprintln!("[gpui] dx devices {:?}", __t.elapsed()); }
         let (main_sender, main_receiver) = flume::unbounded::<Runnable>();
         let validation_number = if usize::BITS == 64 {
@@ -265,6 +265,20 @@ impl WindowsPlatform {
                 let vsync_provider = VSyncProvider::new();
                 loop {
                     vsync_provider.wait_for_vsync();
+                    if super::directx_devices::WARP_ACTIVE.load(std::sync::atomic::Ordering::Acquire) {
+                        if let Some(hw) = super::directx_devices::take_hardware_devices() {
+                            super::directx_devices::WARP_ACTIVE.store(false, std::sync::atomic::Ordering::Release);
+                            swap_gpu_devices(
+                                &mut directx_device,
+                                hw,
+                                platform_window.as_raw(),
+                                validation_number,
+                                &all_windows,
+                                &text_system,
+                            );
+                            continue;
+                        }
+                    }
                     if check_device_lost(&directx_device.device) {
                         handle_gpu_device_lost(
                             &mut directx_device,
@@ -1043,6 +1057,47 @@ fn check_device_lost(device: &ID3D11Device) -> bool {
             log::error!("DirectX device lost detected: {:?}", err);
             true
         }
+    }
+}
+
+/// PeekMD patch: move every window from the WARP start-up device to the hardware device.
+/// Same steps as device-lost recovery, minus the waits (nothing was lost).
+fn swap_gpu_devices(
+    directx_devices: &mut DirectXDevices,
+    new_devices: DirectXDevices,
+    platform_window: HWND,
+    validation_number: usize,
+    all_windows: &std::sync::Weak<RwLock<SmallVec<[SafeHwnd; 4]>>>,
+    text_system: &std::sync::Weak<DirectWriteTextSystem>,
+) {
+    let t = std::time::Instant::now();
+    *directx_devices = new_devices;
+    unsafe {
+        SendMessageW(
+            platform_window,
+            WM_GPUI_GPU_DEVICE_LOST,
+            Some(WPARAM(validation_number)),
+            Some(LPARAM(directx_devices as *const _ as _)),
+        );
+    }
+    if let Some(text_system) = text_system.upgrade() {
+        text_system.handle_gpu_lost(&directx_devices);
+    }
+    if let Some(all_windows) = all_windows.upgrade() {
+        for window in all_windows.read().iter() {
+            unsafe {
+                SendMessageW(
+                    window.as_raw(),
+                    WM_GPUI_GPU_DEVICE_LOST,
+                    Some(WPARAM(validation_number)),
+                    Some(LPARAM(directx_devices as *const _ as _)),
+                );
+                SendMessageW(window.as_raw(), WM_GPUI_FORCE_UPDATE_WINDOW, Some(WPARAM(validation_number)), None);
+            }
+        }
+    }
+    if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() {
+        eprintln!("[gpui] swapped WARP -> hardware device in {:?}", t.elapsed());
     }
 }
 

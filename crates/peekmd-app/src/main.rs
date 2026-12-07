@@ -143,6 +143,7 @@ fn main() {
     let app = Application::new().with_assets(icons::Assets);
     bench::note("gpui_init_done_ms_since_main", bench::since_main());
     app.run(move |cx: &mut App| {
+        bench::note("run_callback_ms_since_main", bench::since_main());
         editor::bind_keys(cx);
         input::bind_keys(cx);
         workspace::bind_keys(cx);
@@ -251,8 +252,11 @@ fn open_window_with(
         app_id: Some("PeekMD".into()),
         ..Default::default()
     };
+    bench::note("open_window_start_ms_since_main", bench::since_main());
     let res = cx.open_window(opts, move |window, cx| {
+        bench::note("hwnd_ready_ms_since_main", bench::since_main());
         let ws = cx.new(|cx| Workspace::new(docs, settings, session, window, cx));
+        bench::note("workspace_built_ms_since_main", bench::since_main());
         let weak = ws.downgrade();
         window.on_window_should_close(cx, move |window, cx| weak.update(cx, |ws, cx| ws.prepare_close(window, cx)).unwrap_or(true));
         let ws2 = ws.clone();
@@ -291,6 +295,7 @@ fn open_window_with(
         });
         ws
     });
+    bench::note("open_window_returned_ms_since_main", bench::since_main());
     if let Err(e) = res {
         eprintln!("failed to open window: {e}");
     }

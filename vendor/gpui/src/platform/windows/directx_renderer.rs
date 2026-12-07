@@ -133,16 +133,24 @@ impl DirectXRenderer {
             log::info!("Direct Composition is disabled.");
         }
 
+        let t0 = std::time::Instant::now();
+        let tr = |l: &str| {
+            if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() {
+                eprintln!("[gpui] renderer {l} {:?}", t0.elapsed());
+            }
+        };
         let devices = DirectXRendererDevices::new(directx_devices, disable_direct_composition)
             .context("Creating DirectX devices")?;
         let atlas = Arc::new(DirectXAtlas::new(&devices.device, &devices.device_context));
-
+        tr("atlas");
         let resources = DirectXResources::new(&devices, 1, 1, hwnd, disable_direct_composition)
             .context("Creating DirectX resources")?;
+        tr("resources");
         let globals = DirectXGlobalElements::new(&devices.device)
             .context("Creating DirectX global elements")?;
         let pipelines = DirectXRenderPipelines::new(&devices.device)
             .context("Creating DirectX render pipelines")?;
+        tr("pipelines");
 
         let direct_composition = if disable_direct_composition {
             None
@@ -154,6 +162,7 @@ impl DirectXRenderer {
                 .context("Setting swap chain for DirectComposition")?;
             Some(composition)
         };
+        tr("dcomp");
 
         Ok(DirectXRenderer {
             hwnd,

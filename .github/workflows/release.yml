@@ -1,0 +1,60 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Long runner paths can hit MAX_PATH in the linker; keep the target dir short.
+      - name: Test
+        env:
+          CARGO_TARGET_DIR: C:\t
+        run: cargo test --profile fast -p peekmd-core -p peekmd-md -p peekmd-win -p peekmd-app
+
+      - name: Build release
+        env:
+          CARGO_TARGET_DIR: C:\t
+        run: cargo build --release -p peekmd-app
+
+      - name: Package portable exe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item C:\t\release\peekmd.exe dist\peekmd.exe
+          Copy-Item LICENSE dist\LICENSE.txt
+          $size = (Get-Item dist\peekmd.exe).Length / 1MB
+          "peekmd.exe: {0:N2} MB" -f $size
+          if ($size -gt 15) { throw "binary is over the 15 MB budget" }
+          Compress-Archive -Path dist\* -DestinationPath peekmd-windows-x64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peekmd-windows-x64
+          path: |
+            dist/peekmd.exe
+            peekmd-windows-x64.zip
+
+      - name: Attach to GitHub release
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist/peekmd.exe
+            peekmd-windows-x64.zip

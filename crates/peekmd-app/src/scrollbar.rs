@@ -19,7 +19,7 @@ use gpui::{
     App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, IntoElement, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, Pixels, Position, Rgba, ScrollWheelEvent, Style, Window, fill, point, px, size,
 };
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -148,13 +148,16 @@ pub fn hide_timer<T: 'static>(cx: &mut gpui::Context<T>) -> gpui::Task<()> {
 
 // ------------------------------------------------------------------ overlay element
 
+/// Height assumed for list items before any was laid out.
+const LIST_FALLBACK_ITEM_H: f32 = 40.;
+
 /// What an [`Overlay`] scrolls: a GPUI `list()` or an `overflow_y_scroll` div.
 #[derive(Clone)]
 pub enum Source {
-    /// Virtual list. Heights of items never laid out are unknown, so position is estimated in
-    /// items (top index + fraction of the top item), which is stable while scrolling and exact
-    /// at both ends; `visible` is the number of items last seen on screen.
-    List { state: gpui::ListState, visible: Rc<Cell<usize>> },
+    /// Virtual list. Position is in pixels: laid-out items count with their real height, items
+    /// never laid out with the average height of those that were (gpui patch 8). An item-count
+    /// estimate made the thumb crawl past tall images and jump over short paragraphs.
+    List(gpui::ListState),
     /// Fully laid-out div with a scroll handle: exact pixel geometry.
     Handle(gpui::ScrollHandle),
 }
@@ -163,18 +166,15 @@ impl Source {
     /// (scrolled fraction, visible fraction) or None when everything fits.
     fn fracs(&self) -> Option<(f64, f64)> {
         match self {
-            Source::List { state, visible } => {
-                let n = state.item_count();
-                let vis = list_visible(state).unwrap_or(visible.get()).max(1);
-                visible.set(vis);
-                if n <= 1 || n <= vis && state.logical_scroll_top().item_ix == 0 {
+            Source::List(state) => {
+                let view = f32::from(state.viewport_bounds().size.height);
+                let (off, content, _) = state.estimated_scroll_extent(px(LIST_FALLBACK_ITEM_H));
+                let (off, content) = (f32::from(off), f32::from(content));
+                if view <= 0. || content <= view + 0.5 {
                     return None;
                 }
-                let top = state.logical_scroll_top();
-                let h = state.bounds_for_item(top.item_ix).map(|b| f32::from(b.size.height)).unwrap_or(0.);
-                let within = if h > 0. { (f32::from(top.offset_in_item) / h).clamp(0., 1.) as f64 } else { 0. };
-                let max = n.saturating_sub(vis).max(1) as f64;
-                Some((((top.item_ix as f64 + within) / max).clamp(0., 1.), (vis as f64 / n as f64).min(1.)))
+                let max = content - view;
+                Some(((off / max).clamp(0., 1.) as f64, (view / content) as f64))
             }
             Source::Handle(h) => {
                 let max = f32::from(h.max_offset().height);
@@ -190,13 +190,11 @@ impl Source {
 
     fn set(&self, pos: f64) {
         match self {
-            Source::List { state, visible } => {
-                let n = state.item_count();
-                let max = n.saturating_sub(visible.get().max(1)) as f64;
-                let top = (pos * max).clamp(0., max);
-                let ix = (top.floor() as usize).min(n.saturating_sub(1));
-                let h = state.bounds_for_item(ix).map(|b| b.size.height).unwrap_or(px(0.));
-                state.scroll_to(gpui::ListOffset { item_ix: ix, offset_in_item: h * top.fract() as f32 });
+            Source::List(state) => {
+                let view = state.viewport_bounds().size.height;
+                let (_, content, avg) = state.estimated_scroll_extent(px(LIST_FALLBACK_ITEM_H));
+                let max = (content - view).max(px(0.));
+                state.scroll_to_estimated_px(max * pos as f32, avg);
             }
             Source::Handle(h) => {
                 let max = h.max_offset().height;
@@ -216,7 +214,7 @@ pub struct OverlayState {
 }
 
 impl OverlayState {
-    fn show(&mut self, view: gpui::EntityId, cx: &mut App) {
+    pub fn show(&mut self, view: gpui::EntityId, cx: &mut App) {
         self.bar.poke();
         self.hide = Some(cx.spawn(async move |cx| {
             cx.background_executor().timer(HIDE_AFTER).await;
@@ -285,9 +283,11 @@ impl Element for Overlay {
     }
 
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), hitbox: &mut Option<Hitbox>, window: &mut Window, _: &mut App) {
+        crate::trace::event("frame", 0.);
         let strip = strip_of(bounds);
         let fracs = self.source.fracs();
         if let (Some((pos, vis)), Some(_)) = (fracs, hitbox.as_ref()) {
+            crate::trace::event("thumb", f32::from(Thumb::new(strip, pos, vis).top - strip.top()) as f64);
             let thumb = Thumb::new(strip, pos, vis);
             self.state.borrow().bar.paint(window, strip, thumb, self.idle, self.active);
         }
@@ -296,6 +296,7 @@ impl Element for Overlay {
         let (st, view) = (self.state.clone(), self.view);
         window.on_mouse_event(move |ev: &ScrollWheelEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble && bounds.contains(&ev.position) {
+                crate::trace::event("wheel", 0.);
                 st.borrow_mut().show(view, cx);
                 cx.notify(view);
             }
@@ -311,7 +312,7 @@ impl Element for Overlay {
             let Some((pos, vis)) = src.fracs() else { return };
             let thumb = Thumb::new(strip, pos, vis);
             let grab = if thumb.contains_y(ev.position.y) { f32::from(ev.position.y - thumb.top) } else { f32::from(thumb.height) / 2. };
-            if let Source::List { state, .. } = &src {
+            if let Source::List(state) = &src {
                 state.scrollbar_drag_started();
             }
             st.borrow_mut().bar.drag = Some((grab, pos));
@@ -363,7 +364,7 @@ impl Element for Overlay {
         window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
             if phase == DispatchPhase::Bubble && st.borrow().bar.drag.is_some() {
                 st.borrow_mut().bar.drag = None;
-                if let Source::List { state, .. } = &src {
+                if let Source::List(state) = &src {
                     state.scrollbar_drag_ended();
                 }
                 st.borrow_mut().show(view, cx);
@@ -371,23 +372,6 @@ impl Element for Overlay {
             }
         });
     }
-}
-
-/// Items on screen in the last layout (laid-out items have bounds; cap keeps it cheap).
-fn list_visible(state: &gpui::ListState) -> Option<usize> {
-    let view = state.viewport_bounds();
-    if view.size.height <= px(0.) {
-        return None;
-    }
-    let top = state.logical_scroll_top().item_ix;
-    let mut k = 0;
-    while k < 400 {
-        match state.bounds_for_item(top + k) {
-            Some(b) if b.top() < view.bottom() => k += 1,
-            _ => break,
-        }
-    }
-    (k > 0).then_some(k)
 }
 
 fn strip_of(b: Bounds<Pixels>) -> Bounds<Pixels> {

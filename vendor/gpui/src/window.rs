@@ -3576,6 +3576,11 @@ impl Window {
             .unwrap_or_else(|| action.name().to_string())
     }
 
+    /// PeekMD: feed a platform input event to this window (UI tests).
+    pub fn simulate_input(&mut self, event: PlatformInput, cx: &mut App) {
+        self.dispatch_event(event, cx);
+    }
+
     /// Dispatch a mouse or keyboard event on the window.
     #[profiling::function]
     pub fn dispatch_event(&mut self, event: PlatformInput, cx: &mut App) -> DispatchEventResult {
@@ -3656,6 +3661,8 @@ impl Window {
                 }
                 FileDropEvent::Exited => {
                     cx.active_drag.take();
+                    // PeekMD: redraw so anything shown for the drag (drop overlay) goes away
+                    self.refresh();
                     PlatformInput::FileDrop(FileDropEvent::Exited)
                 }
             },

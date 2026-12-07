@@ -17,7 +17,7 @@ use std::sync::Arc;
 #[derive(Clone, Debug)]
 pub enum PreviewEvent {
     /// The user scrolled the preview: first visible block's first source line.
-    ScrolledToLine(usize),
+    ScrolledToLine(f64),
     ToggleTask(Range<usize>),
     OpenLink(String),
 }
@@ -39,8 +39,12 @@ pub struct Preview {
     /// web images being downloaded (see `remote_image_path`)
     fetching: std::collections::HashSet<String>,
     pub remote_images: bool,
-    visible: std::rc::Rc<std::cell::Cell<usize>>,
 }
+
+/// Above this many blocks the preview lays out only what is on screen.
+const MEASURE_ALL_MAX_BLOCKS: usize = 3000;
+/// Tallest an image is shown in the preview.
+const IMAGE_MAX_H: f32 = 520.;
 
 impl EventEmitter<PreviewEvent> for Preview {}
 
@@ -48,21 +52,21 @@ impl Preview {
     pub fn new(theme: Theme, ui_font: SharedString, code_font: SharedString, cx: &mut Context<Self>) -> Self {
         let list = ListState::new(0, ListAlignment::Top, px(600.));
         let weak = cx.weak_entity();
-        let visible = std::rc::Rc::new(std::cell::Cell::new(20usize));
-        let vis = visible.clone();
-        list.set_scroll_handler(move |ev, _window, cx| {
-            let start = ev.visible_range.start;
-            vis.set(ev.visible_range.len().max(1));
-            weak.update(cx, |p, cx| {
-                if p.suppress_echo {
-                    p.suppress_echo = false;
-                    return;
-                }
-                if let Some(b) = p.doc.blocks.get(start) {
-                    cx.emit(PreviewEvent::ScrolledToLine(b.lines.0));
-                }
-            })
-            .ok();
+        list.set_scroll_handler(move |_ev, _window, cx| {
+            // The list is still borrowed while it calls this; read its position afterwards.
+            let weak = weak.clone();
+            cx.defer(move |cx| {
+                weak.update(cx, |p, cx| {
+                    if p.suppress_echo {
+                        p.suppress_echo = false;
+                        return;
+                    }
+                    if let Some(line) = p.top_line_f() {
+                        cx.emit(PreviewEvent::ScrolledToLine(line));
+                    }
+                })
+                .ok();
+            });
         });
         Preview {
             doc: Arc::new(MdDoc::default()),
@@ -79,7 +83,6 @@ impl Preview {
             sbar: Default::default(),
             fetching: Default::default(),
             remote_images: true,
-            visible,
         }
     }
 
@@ -117,6 +120,11 @@ impl Preview {
     fn splice_keep_top(&mut self, range: std::ops::Range<usize>, new_n: usize) {
         let top = self.list.logical_scroll_top();
         self.list.splice(range.clone(), new_n);
+        // Measure every block of normal-sized documents up front so the scrollbar thumb
+        // tracks pixels exactly; huge documents fall back to the scrollbar's estimate.
+        if self.list.item_count() <= MEASURE_ALL_MAX_BLOCKS {
+            self.list.measure_unmeasured();
+        }
         if top.item_ix >= range.start && top.item_ix < range.end.max(range.start + 1) {
             let n = self.list.item_count();
             let ix = top.item_ix.min(n.saturating_sub(1));
@@ -181,17 +189,44 @@ impl Preview {
     }
 
     pub fn scroll_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        self.scroll_to_line_f(line as f64, false, cx);
+    }
+
+    /// Follow the editor: put fractional source line `line` at the top, moving through tall
+    /// blocks in proportion (a long code block scrolls smoothly instead of jumping). `show`
+    /// flashes this pane's scrollbar, which stands for both panes in split view.
+    pub fn scroll_to_line_f(&mut self, line: f64, show: bool, cx: &mut Context<Self>) {
         if self.doc.blocks.is_empty() {
             return;
         }
-        let ix = self.doc.block_for_line(line);
+        let l = line.max(0.0).floor() as usize;
+        let ix = self.doc.block_for_line(l);
+        let b = &self.doc.blocks[ix];
+        let span = (b.lines.1 + 1).saturating_sub(b.lines.0).max(1) as f64;
+        let frac = ((line - b.lines.0 as f64) / span).clamp(0.0, 1.0) as f32;
+        let off = self.list.item_height(ix).map(|h| h * frac).unwrap_or(px(0.));
         let cur = self.list.logical_scroll_top();
-        if cur.item_ix == ix {
+        if cur.item_ix == ix && (cur.offset_in_item - off).abs() < px(0.5) {
             return;
         }
         self.suppress_echo = true;
-        self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+        self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: off });
+        if show {
+            self.sbar.borrow_mut().show(cx.entity_id(), cx);
+        }
         cx.notify();
+    }
+
+    /// The top of the view as a fractional source line.
+    fn top_line_f(&self) -> Option<f64> {
+        let top = self.list.logical_scroll_top();
+        let b = self.doc.blocks.get(top.item_ix)?;
+        let span = (b.lines.1 + 1).saturating_sub(b.lines.0).max(1) as f64;
+        let frac = match self.list.item_height(top.item_ix) {
+            Some(h) if h > px(0.) => (f32::from(top.offset_in_item) / f32::from(h)).clamp(0.0, 0.999) as f64,
+            _ => 0.0,
+        };
+        Some(b.lines.0 as f64 + frac * span)
     }
 
     pub fn scroll_to_block(&mut self, ix: usize, cx: &mut Context<Self>) {
@@ -379,6 +414,7 @@ impl Ctx {
 
 impl Render for Preview {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::trace::span("pv_render");
         let doc = self.doc.clone();
         let ctx = Arc::new(Ctx { theme: self.theme.clone(), ui_font: self.ui_font.clone(), code_font: self.code_font.clone(), scale: self.font_scale * 1.07 });
         let weak = cx.weak_entity();
@@ -405,12 +441,11 @@ impl Render for Preview {
             )
             .child({
                 let weak = cx.weak_entity();
-                crate::scrollbar::overlay(self.sbar.clone(), crate::scrollbar::Source::List { state: self.list.clone(), visible: self.visible.clone() }, cx.entity_id(), theme.scrollbar).on_scroll(move |_, cx| {
+                crate::scrollbar::overlay(self.sbar.clone(), crate::scrollbar::Source::List(self.list.clone()), cx.entity_id(), theme.scrollbar).on_scroll(move |_, cx| {
                     // dragging the bar moves the editor too, like wheel scrolling does
                     weak.update(cx, |p, cx| {
-                        let ix = p.list.logical_scroll_top().item_ix;
-                        if let Some(b) = p.doc.blocks.get(ix) {
-                            cx.emit(PreviewEvent::ScrolledToLine(b.lines.0));
+                        if let Some(line) = p.top_line_f() {
+                            cx.emit(PreviewEvent::ScrolledToLine(line));
                         }
                     })
                     .ok();
@@ -539,13 +574,25 @@ fn render_block(
             div().w_full().py(px(8. * s)).pl(indent).child(table).into_any_element()
         }
         BlockKind::Rule => div().w_full().py(px(12. * s)).child(div().h(px(1.)).w_full().bg(t.md_rule)).into_any_element(),
-        BlockKind::Image { url, alt } => match resolve(url) {
-            Some(path) if path.exists() => div()
-                .w_full()
-                .py(px(6.))
-                .pl(indent)
-                .child(img(path).max_w_full().max_h(px(520.)).object_fit(ObjectFit::ScaleDown).rounded(px(6.)))
-                .into_any_element(),
+        BlockKind::Image { url, alt } => match resolve(url).and_then(|p| image_dims(&p).map(|d| (p, d))) {
+            Some((path, dims)) => {
+                let image = img(path).object_fit(ObjectFit::ScaleDown).rounded(px(6.));
+                let body: AnyElement = match dims {
+                    // Reserve the final box before the image decodes, so blocks keep their
+                    // height while scrolling (otherwise each image grows the document as it
+                    // appears): as wide as the column allows, at most natural size and
+                    // IMAGE_MAX_H tall, height from the aspect ratio.
+                    Some((w, h)) => {
+                        let ratio = w as f32 / h as f32;
+                        let max_w = (w as f32).min(IMAGE_MAX_H * ratio);
+                        let mut frame = div().w_full().max_w(px(max_w));
+                        frame.style().aspect_ratio = Some(ratio);
+                        frame.child(image.size_full()).into_any_element()
+                    }
+                    None => image.max_w_full().max_h(px(IMAGE_MAX_H)).into_any_element(),
+                };
+                div().w_full().py(px(6.)).pl(indent).child(body).into_any_element()
+            }
             _ => div()
                 .w_full()
                 .py(px(4.))
@@ -635,3 +682,25 @@ fn render_block(
         .into_any_element()
 }
 
+
+/// Pixel size of an image file read from its header (no decode), cached per path.
+/// `None`: the file isn't there (yet); `Some(None)`: there but not a raster format we can size.
+fn image_dims(path: &std::path::Path) -> Option<Option<(u32, u32)>> {
+    use std::collections::HashMap;
+    thread_local! {
+        static DIMS: std::cell::RefCell<HashMap<PathBuf, Option<(u32, u32)>>> = Default::default();
+    }
+    if let Some(d) = DIMS.with(|m| m.borrow().get(path).copied()) {
+        return Some(d);
+    }
+    if !path.exists() {
+        return None;
+    }
+    let d = image::ImageReader::open(path)
+        .ok()
+        .and_then(|r| r.with_guessed_format().ok())
+        .and_then(|r| r.into_dimensions().ok())
+        .filter(|(w, h)| *w > 0 && *h > 0);
+    DIMS.with(|m| m.borrow_mut().insert(path.to_path_buf(), d));
+    Some(d)
+}

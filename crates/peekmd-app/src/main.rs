@@ -21,6 +21,7 @@ mod input;
 mod preview;
 mod session;
 mod scrollbar;
+mod trace;
 mod settings;
 mod theme;
 mod workspace;
@@ -97,8 +98,27 @@ fn parse_args() -> Result<Args, String> {
     Ok(a)
 }
 
+/// Panics go to `crash.log` in the local state folder (the window app has no console).
+/// Stays on this machine; nothing is sent anywhere.
+fn install_crash_log() {
+    let prev = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        use std::io::Write;
+        let dir = settings::state_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(dir.join("crash.log")) {
+            let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+            let _ = writeln!(f, "--- PeekMD {} panic (unix time {secs})
+{info}
+{}", env!("CARGO_PKG_VERSION"), std::backtrace::Backtrace::force_capture());
+        }
+        prev(info);
+    }));
+}
+
 fn main() {
     bench::mark_main();
+    install_crash_log();
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {

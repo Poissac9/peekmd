@@ -170,6 +170,9 @@ pub struct Workspace {
     watched: Vec<PathBuf>,
     watch_tx: Option<mpsc::UnboundedSender<PathBuf>>,
     last_recovery: Instant,
+    /// Files dragged over the window: blurred copy of the window behind the drop card.
+    drop: DropState,
+    test_drop_started: bool,
     pub warm_probe: Option<(u64, PathBuf)>,
     last_title: String,
     _tasks: Vec<Task<()>>,
@@ -260,6 +263,8 @@ impl Workspace {
             watched: Vec::new(),
             watch_tx: None,
             last_recovery: Instant::now(),
+            drop: DropState::None,
+            test_drop_started: false,
             warm_probe: None,
             last_title: String::new(),
             _tasks: Vec::new(),
@@ -798,8 +803,9 @@ impl Workspace {
                 if self.settings.sync_scroll {
                     if let Some(p) = &self.tabs[ix].preview {
                         if !p.read(cx).hovered {
-                            let line = editor.read(cx).top_line;
-                            p.update(cx, |p, cx| p.scroll_to_line(line, cx));
+                            let line = editor.read(cx).top_line_f();
+                            let show = self.view == PreviewMode::Split;
+                            p.update(cx, |p, cx| p.scroll_to_line_f(line, show, cx));
                         }
                     }
                 }
@@ -816,7 +822,7 @@ impl Workspace {
             PreviewEvent::ScrolledToLine(line) => {
                 if self.settings.sync_scroll && preview.read(cx).hovered {
                     let line = *line;
-                    editor.update(cx, |e, cx| e.scroll_to_line(line, cx));
+                    editor.update(cx, |e, cx| e.scroll_to_line_f(line, cx));
                 }
             }
             PreviewEvent::ToggleTask(range) => {
@@ -2097,6 +2103,12 @@ impl Workspace {
 
 impl Render for Workspace {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let _t = crate::trace::span("ws_render");
+        if !self.test_drop_started {
+            self.test_drop_started = true;
+            crate::trace::start_test_drop(window, cx);
+        }
+        let drop_layer = self.render_drop(window, cx);
         let t = self.theme.clone();
         let zen = self.zen;
         if let Some(e) = self.active_editor() {
@@ -2105,6 +2117,16 @@ impl Render for Workspace {
             if title != self.last_title {
                 window.set_window_title(&title);
                 self.last_title = title;
+            }
+        }
+        // split view with synced scrolling shows one scrollbar (the preview's) for both panes
+        if let Some(tab) = self.tabs.get(self.active) {
+            let one_bar = self.view == PreviewMode::Split && tab.preview.is_some() && self.settings.sync_scroll;
+            if tab.editor.read(cx).hide_scrollbar != one_bar {
+                tab.editor.update(cx, |e, cx| {
+                    e.hide_scrollbar = one_bar;
+                    cx.notify();
+                });
             }
         }
         if !self.focus.contains_focused(window, cx) && self.overlay == Overlay::None {
@@ -2261,7 +2283,7 @@ impl Render for Workspace {
                     this.open_path(p.clone(), window, cx);
                 }
             }))
-            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.tab_bg));
+            ;
 
         let t = &self.theme;
         if !zen {
@@ -2340,6 +2362,9 @@ impl Render for Workspace {
                             .child(self.render_setup(cx)),
                     ),
             );
+        }
+        if let Some(o) = drop_layer {
+            root = root.child(o);
         }
         if let Some((msg, _)) = &self.toast {
             root = root.child(
@@ -2641,5 +2666,114 @@ impl Workspace {
                     .child("What we suggest to get the most out of PeekMD. Nothing turns on unless you turn it on; everything can be undone here or in Settings."),
             )
             .child(div().flex().flex_col().children(pairs))
+    }
+}
+
+// ------------------------------------------------------------ drop overlay
+
+/// Files dragged in from Explorer: a full-window "Drop to open" card over a blurred copy of
+/// the window. GPUI has no backdrop blur, so the window is captured once when the drag
+/// enters (PrintWindow on a worker), shrunk 16x with box blur and drawn stretched.
+#[derive(Default)]
+pub enum DropState {
+    #[default]
+    None,
+    /// capture running; nothing drawn yet so the capture shows the plain window
+    Capturing,
+    /// backdrop ready (None: capture failed, a solid scrim is used instead)
+    Shown(Option<Arc<gpui::RenderImage>>),
+}
+
+impl Workspace {
+    fn render_drop(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let paths: Option<Vec<PathBuf>> = cx.active_drag_value::<ExternalPaths>().map(|p| p.paths().to_vec());
+        let Some(paths) = paths else {
+            self.drop = DropState::None;
+            return None;
+        };
+        if matches!(self.drop, DropState::None) {
+            self.drop = DropState::Capturing;
+            let hwnd = window_hwnd(window);
+            cx.spawn(async move |this, cx| {
+                let img = cx
+                    .background_spawn(async move {
+                        let (w, h, px) = peekmd_win::capture::window_bgra(hwnd?)?;
+                        let (sw, sh, small) = peekmd_win::capture::blur_down(w, h, &px, 16);
+                        let buf = image::RgbaImage::from_raw(sw, sh, small)?;
+                        Some(Arc::new(gpui::RenderImage::new(smallvec::smallvec![image::Frame::new(buf)])))
+                    })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if matches!(this.drop, DropState::Capturing) {
+                        this.drop = DropState::Shown(img);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+        }
+        let DropState::Shown(backdrop) = &self.drop else { return None };
+        let t = &self.theme;
+        let mut scrim = t.window_bg;
+        scrim.a = if backdrop.is_some() { 0.45 } else { 0.88 };
+        let names: Vec<String> = paths.iter().map(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()).collect();
+        let what = match names.len() {
+            1 => names[0].clone(),
+            n => format!("{n} files"),
+        };
+        let mut layer = div().absolute().top_0().left_0().size_full();
+        if let Some(img) = backdrop {
+            layer = layer.child(gpui::img(img.clone()).absolute().top_0().left_0().size_full().object_fit(gpui::ObjectFit::Fill));
+        }
+        let mut ring = t.accent;
+        ring.a = 0.85;
+        let mut glow = t.accent;
+        glow.a = 0.10;
+        Some(
+            layer
+                .child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
+                        .bg(scrim)
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .p(px(32.))
+                        .child(
+                            div()
+                                .w(px(460.))
+                                .max_w_full()
+                                .py(px(40.))
+                                .px(px(32.))
+                                .rounded(px(18.))
+                                .bg(t.card_bg)
+                                .border_2()
+                                .border_dashed()
+                                .border_color(ring)
+                                .shadow_lg()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap(px(10.))
+                                .child(div().size(px(76.)).rounded(px(38.)).bg(glow).flex().items_center().justify_center().child(icon("file-plus", t.accent, 36.)))
+                                .child(div().pt(px(6.)).text_size(px(24.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(t.text).child("Drop to open"))
+                                .child(div().max_w_full().text_size(px(15.)).text_color(t.text_muted).whitespace_nowrap().overflow_hidden().text_ellipsis().child(SharedString::from(what)))
+                                .child(div().text_size(px(13.)).text_color(t.text_faint).child(if names.len() == 1 { "Opens in a new tab" } else { "Each opens in its own tab" })),
+                        ),
+                )
+                .into_any_element(),
+        )
+    }
+}
+
+fn window_hwnd(window: &Window) -> Option<isize> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
+        _ => None,
     }
 }

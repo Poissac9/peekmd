@@ -523,6 +523,7 @@ impl WindowsWindowInner {
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> Option<isize> {
+        super::util::peek_trace("wm_wheel", 0);
         let modifiers = current_modifiers();
         let mut lock = self.state.borrow_mut();
         let Some(mut func) = lock.callbacks.input.take() else {
@@ -1202,11 +1203,13 @@ impl WindowsWindowInner {
 
     #[inline]
     fn draw_window(&self, handle: HWND, force_render: bool) -> Option<isize> {
+        let t0 = std::time::Instant::now();
         let mut request_frame = self.state.borrow_mut().callbacks.request_frame.take()?;
         request_frame(RequestFrameOptions {
             require_presentation: false,
             force_render,
         });
+        super::util::peek_trace("draw", t0.elapsed().as_micros() as usize);
         self.state.borrow_mut().callbacks.request_frame = Some(request_frame);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         Some(0)

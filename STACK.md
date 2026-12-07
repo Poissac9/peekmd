@@ -135,10 +135,20 @@ gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI over
 - **Editor.** Positions are f64 line fractions, so mapping stays exact for files with
   millions of lines. The sub-line part becomes a pixel offset when wrapping is off. Search
   hits and the cursor line are ticks on the track.
-- **Preview (`list()`).** Items not yet laid out have unknown height, so position is
-  estimated in items: top index plus the fraction of the top item, over the item count
-  minus the items on screen. This is exact at both ends and doesn't jump while
-  scrolling. A drag also moves the editor through synced scroll.
+- **Preview (`list()`).** Position is in pixels. Blocks of documents up to 3,000 blocks are
+  all laid out once when the document loads (gpui patch 8, `measure_unmeasured`); bigger
+  documents count blocks not yet laid out at the average height of those that were.
+  Image blocks reserve their final box from the file header (`image::ImageReader::
+  into_dimensions`, no decode), so a block doesn't grow when its image appears.
+  The first version estimated position in items (top index over item count). A 520 px image
+  then counted as much as a one-line paragraph: the thumb crawled past images and raced over
+  text, which read as the bar freezing for half a second. Measured on the Offprint documents
+  with 333 wheel notches: before, steps of 0.2 to 16.5 px with 15 backward jumps as images
+  loaded; after, a constant 2.8 px (3.2 px on the second document) and none backward.
+- **Split view.** With synced scroll on, the editor draws no bar; the preview's bar stands for
+  both panes and flashes when the editor drives it. Sync maps fractional source lines both
+  ways (block start line plus the fraction scrolled through the block), so a tall code block
+  or image scrolls through instead of jumping a block at a time.
 - **Sidebar.** A `ScrollHandle` div gives exact pixel geometry.
 - **Cost.** A few float ops and one quad in the paint phase. Views are notified only when
   hover flips or the bar moves. One one-shot timer per scroll burst repaints for the fade,
@@ -147,11 +157,13 @@ gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI over
 
 ### App icon
 
-`tools/make_icon.py` draws `assets/peekmd.ico` (16 to 256 px) with Pillow: a charcoal rounded
-tile holding a near-black document with a folded corner, and an orange lightning bolt on the
-page. The bolt grows at small sizes so it stays readable at 16 px. `build.rs` embeds it with
-`embed-resource` as icon resource 1, which GPUI loads for the window and taskbar and the
-registry entries point to (`peekmd.exe,0`).
+`assets/peekmd-source.png` is a 1024 px transparent render from GPT Image 2.6 (fal.ai); the
+model, settings and full prompt are in `tools/icon_prompt.md`. `tools/make_icon.py` crops it
+to the visible pixels, centres it on a square transparent canvas so the document fills the
+icon edge to edge (no tile, like the other Windows 11 app icons), and writes
+`assets/peekmd.ico` (16 to 256 px, sharpened at 48 px and below) plus a 512 px PNG.
+`build.rs` embeds the `.ico` with `embed-resource` as icon resource 1, which GPUI loads for
+the window and taskbar and the registry entries point to (`peekmd.exe,0`).
 
 ### Web images in Markdown: Windows' URL Moniker, cached on disk
 
@@ -168,6 +180,31 @@ failed downloads aren't retried while the file stays open.
 A GPUI detail found here: `ListState::splice` moves the scroll anchor past anything inserted
 at or before it. Loading a document into the empty list therefore opened the preview at the
 end, so `splice_keep_top` puts the anchor back.
+
+### Drop overlay: a captured, shrunk window instead of a backdrop blur
+
+Dragging files from Explorer shows a full-window "Drop to open" card. GPUI has no backdrop
+blur, so when the drag enters, a worker copies the window with
+`PrintWindow(PW_CLIENTONLY | PW_RENDERFULLCONTENT)` (which also captures DirectComposition
+content), averages it down 16x and runs three 3x3 box passes. The small image is drawn
+stretched under a 45% scrim, and linear sampling smooths it further. The card is drawn only
+once the copy is ready (or failed, then a near-opaque scrim), so the copy never contains
+the card. gpui's `Exited` drop event now refreshes the window so the card goes away when
+the drag leaves.
+
+### Diagnostics
+
+- `PEEKMD_TRACE_FRAMES=path` writes one line per traced event: wheel events, frames, thumb
+  position and render spans. `path.gpui` gets the message loop's view: `WM_MOUSEWHEEL`
+  arrivals, main-thread task batches and each frame's draw time in microseconds. With the
+  variable unset each call is one `OnceLock` check.
+- `PEEKMD_TEST_DROP=file` replays a drag from Explorer into the window (enter, hover, drop;
+  `PEEKMD_TEST_DROP_END=exit` leaves instead), so the overlay is tested without the mouse.
+- A panic appends the message and a backtrace to `%LOCALAPPDATA%\PeekMD\crash.log`.
+
+Scroll smoothness was measured with these (posted `WM_MOUSEWHEEL`, 33 to 330 events/s, viewer,
+split and code view, four documents, cold and warm image cache): no frame above 5.2 ms and no
+gap between draws above 21 ms while scrolling.
 
 ## Things that were not done, and why
 - **PGO: not attempted.** Cold start is dominated by the OS loader, the GPU driver,

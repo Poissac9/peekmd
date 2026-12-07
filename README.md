@@ -45,7 +45,7 @@ the palette) opens it again. Each switch does one thing and can be turned off ag
 
 - **Opening files:**
   - command-line arguments
-  - drag and drop onto the window
+  - drag and drop onto the window: a "Drop to open" card over a blurred copy of the window
   - Ctrl+O
   - Explorer "Open with" (`peekmd --register`)
   - a second launch hands its files to the running window over a named pipe
@@ -78,7 +78,9 @@ the palette) opens it again. Each switch does one thing and can be turned off ag
   - overlay scrollbars in the editor, preview and sidebar: thin until hovered, hidden 1 s
     after scrolling, a 16 px grab strip, track click jumps there and keeps dragging, search
     hits and the cursor line marked on the editor's track; always visible when Windows'
-    "Always show scrollbars" is on
+    "Always show scrollbars" is on. In split view with synced scroll there is one bar, the
+    preview's, and either pane drives both
+  - a panic writes `crash.log` next to the session (`%LOCALAPPDATA%\PeekMD`); nothing is sent
 
 ## Keys
 

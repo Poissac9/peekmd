@@ -469,6 +469,54 @@ impl ListState {
         Point::new(px(0.), -offset)
     }
 
+    /// PeekMD: height of item `ix` if it has been measured.
+    pub fn item_height(&self, ix: usize) -> Option<Pixels> {
+        let state = self.0.borrow();
+        let mut cursor = state.items.cursor::<Count>(());
+        cursor.seek(&Count(ix), Bias::Right);
+        cursor.item().and_then(|item| item.size()).map(|s| s.height)
+    }
+
+    /// PeekMD: lay out every item not yet measured during the next layout (once), so the
+    /// scrollbar geometry is exact. Items already measured keep their cached size.
+    pub fn measure_unmeasured(&self) {
+        self.0.borrow_mut().measuring_behavior = ListMeasuringBehavior::Measure(false);
+    }
+
+    /// PeekMD: pixel geometry for an overlay scrollbar. Measured items count with their real
+    /// height, unmeasured ones with the average measured height (or `fallback` before any item
+    /// was measured). Returns (offset of the viewport top, estimated content height, item height
+    /// used for unmeasured items).
+    pub fn estimated_scroll_extent(&self, fallback: Pixels) -> (Pixels, Pixels, Pixels) {
+        let state = self.0.borrow();
+        let top = state.logical_scroll_top();
+        let total = state.items.summary();
+        let avg = if total.rendered_count > 0 { total.height / total.rendered_count as f32 } else { fallback };
+        let mut cursor = state.items.cursor::<ListItemSummary>(());
+        let before: ListItemSummary = cursor.summary(&Count(top.item_ix), Bias::Right);
+        let offset = before.height + avg * before.unrendered_count as f32 + top.offset_in_item;
+        let content = total.height + avg * total.unrendered_count as f32;
+        (offset, content, avg)
+    }
+
+    /// PeekMD: scroll so the viewport top sits `target` pixels down the content, using the same
+    /// estimate as [`Self::estimated_scroll_extent`] (`avg` is its third value).
+    pub fn scroll_to_estimated_px(&self, target: Pixels, avg: Pixels) {
+        let state = &mut *self.0.borrow_mut();
+        let mut acc = px(0.);
+        let n = state.items.summary().count;
+        let mut top = ListOffset { item_ix: n, offset_in_item: px(0.) };
+        for (ix, item) in state.items.iter().enumerate() {
+            let h = item.size().map(|s| s.height).unwrap_or(avg);
+            if acc + h > target {
+                top = ListOffset { item_ix: ix, offset_in_item: (target - acc).max(px(0.)) };
+                break;
+            }
+            acc += h;
+        }
+        state.logical_scroll_top = Some(top);
+    }
+
     /// Return the bounds of the viewport in pixels.
     pub fn viewport_bounds(&self) -> Bounds<Pixels> {
         self.0.borrow().last_layout_bounds.unwrap_or_default()

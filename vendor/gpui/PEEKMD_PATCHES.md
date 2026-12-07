@@ -45,5 +45,22 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
    over the same button. Verified with simulated clicks: minimize, maximize/restore 4 of 4,
    and close.
 
+## PeekMD hooks
+
+8. **List geometry for an overlay scrollbar** (`elements/list.rs`). `measure_unmeasured`
+   lays out every item not yet measured in the next layout (once). `estimated_scroll_extent`
+   and `scroll_to_estimated_px` give and set the scroll position in pixels, counting
+   unmeasured items at the average measured height. `item_height` reads one item's cached
+   height.
+
+9. **Drag and test hooks** (`app.rs`, `interactive.rs`, `window.rs`).
+   `App::active_drag_value::<T>()` reads what is being dragged (`ExternalPaths` from
+   Explorer). `ExternalPaths::new` and `Window::simulate_input` let a UI test replay a file
+   drag. The `Exited` drop event refreshes the window.
+
+10. **Message-loop trace** (`platform/windows/{util,events,platform}.rs`). With
+    `PEEKMD_TRACE_FRAMES` set, `peek_trace` logs wheel messages, task batches and draw
+    times to `<path>.gpui`. Off otherwise.
+
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

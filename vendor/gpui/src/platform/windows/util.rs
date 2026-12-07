@@ -217,3 +217,19 @@ where
     }
     result
 }
+
+/// PeekMD diagnostics: `PEEKMD_TRACE_FRAMES=path` also writes `path.gpui` with message-loop
+/// events (wall-clock ms, tag, value). Off unless the variable is set.
+pub(crate) fn peek_trace(tag: &str, v: usize) {
+    use std::io::Write;
+    static OUT: std::sync::OnceLock<Option<std::sync::Mutex<std::fs::File>>> = std::sync::OnceLock::new();
+    let out = OUT.get_or_init(|| {
+        let mut p = std::env::var_os("PEEKMD_TRACE_FRAMES")?;
+        p.push(".gpui");
+        std::fs::File::create(p).ok().map(std::sync::Mutex::new)
+    });
+    if let Some(f) = out {
+        let ms = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs_f64() * 1000.0;
+        let _ = writeln!(f.lock().unwrap(), "{:.2} {tag} {v}", ms % 100_000_000.0);
+    }
+}

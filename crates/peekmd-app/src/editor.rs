@@ -204,6 +204,9 @@ pub struct Editor {
     marked: Option<Range<usize>>,
     selecting: Option<SelectMode>,
     pub sbar: crate::scrollbar::Scrollbar,
+    /// Split view with synced scrolling: the preview's bar drives both panes, so the editor
+    /// draws none (one scrollbar for the pair).
+    pub hide_scrollbar: bool,
     sbar_hide: Option<gpui::Task<()>>,
     pub layout: Option<Rc<EditorLayout>>,
     pub cfg: EditorConfig,
@@ -249,6 +252,7 @@ impl Editor {
             marked: None,
             selecting: None,
             sbar: Default::default(),
+            hide_scrollbar: false,
             sbar_hide: None,
             layout: None,
             cfg,
@@ -598,6 +602,37 @@ impl Editor {
         self.top_offset = px(0.);
         cx.emit(EditorEvent::Scrolled);
         cx.notify();
+    }
+
+    /// Scroll so `line` (fractional: 10.5 = halfway through line 10's wrapped block) is at the top.
+    pub fn scroll_to_line_f(&mut self, line: f64, cx: &mut Context<Self>) {
+        let n = self.doc.line_count().saturating_sub(1);
+        let l = (line.max(0.0).floor() as usize).min(n);
+        let frac = if l as f64 > line { 0.0 } else { (line - l as f64).clamp(0.0, 0.999) } as f32;
+        let h = self.line_block_height(l);
+        let off = h * frac;
+        if self.top_line == l && (self.top_offset - off).abs() < px(0.5) {
+            return;
+        }
+        self.top_line = l;
+        self.top_offset = off;
+        cx.emit(EditorEvent::Scrolled);
+        cx.notify();
+    }
+
+    /// The top of the view as a fractional source line (see `scroll_to_line_f`).
+    pub fn top_line_f(&self) -> f64 {
+        let h = f32::from(self.line_block_height(self.top_line)).max(1.0);
+        self.top_line as f64 + (f32::from(self.top_offset) / h).clamp(0.0, 0.999) as f64
+    }
+
+    /// Height of a source line as laid out (wrapped rows), or one row if not on screen.
+    fn line_block_height(&self, line: usize) -> Pixels {
+        self.layout
+            .as_ref()
+            .and_then(|lay| lay.lines.iter().find(|l| l.line == line).map(|l| l.height))
+            .filter(|h| *h > px(0.))
+            .unwrap_or_else(|| self.line_height())
     }
 
     fn move_h(&mut self, dir: i32, word: bool, extend: bool, cx: &mut Context<Self>) {
@@ -1494,6 +1529,7 @@ impl Element for EditorElement {
     }
 
     fn prepaint(&mut self, _id: Option<&GlobalElementId>, _i: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _r: &mut (), window: &mut Window, cx: &mut App) -> Prepaint {
+        let _t = crate::trace::span("ed_prepaint");
         let hitbox = window.insert_hitbox(bounds, HitboxBehavior::Normal);
         self.editor.update(cx, |ed, _cx| {
             let font_size = px(ed.cfg.font_size);
@@ -1505,7 +1541,7 @@ impl Element for EditorElement {
             let n_lines = ed.doc.line_count();
             let digits = (n_lines.max(1) as f64).log10().floor() as usize + 1;
             let gutter_w = if ed.cfg.line_numbers { digit_w * (digits.max(3) as f32) + px(28.) } else { px(14.) };
-            let scrollbar_w = px(crate::scrollbar::HIT_W);
+            let scrollbar_w = if ed.hide_scrollbar { px(0.) } else { px(crate::scrollbar::HIT_W) };
             let text_x = bounds.left() + gutter_w;
             let text_width = (bounds.size.width - gutter_w - scrollbar_w - px(8.)).max(px(40.));
             let wrap_width = if ed.cfg.wrap { Some(text_width) } else { None };
@@ -1663,6 +1699,7 @@ impl Element for EditorElement {
     }
 
     fn paint(&mut self, _id: Option<&GlobalElementId>, _i: Option<&gpui::InspectorElementId>, bounds: Bounds<Pixels>, _r: &mut (), pp: &mut Prepaint, window: &mut Window, cx: &mut App) {
+        let _t = crate::trace::span("ed_paint");
         let focus = self.editor.read(cx).focus.clone();
         window.handle_input(&focus, ElementInputHandler::new(bounds, self.editor.clone()), cx);
         window.set_cursor_style(gpui::CursorStyle::IBeam, &pp.hitbox);
@@ -1786,7 +1823,7 @@ impl Element for EditorElement {
         // overlay scrollbar (see scrollbar.rs): search hits and the cursor line as ticks on the
         // track, shown while the bar is, so the thumb can be dragged straight to them
         let n = line_count.max(1);
-        if n > lay.rows_visible {
+        if n > lay.rows_visible && lay.scrollbar.size.width > px(0.) {
             let track = lay.scrollbar;
             let idle = theme.scrollbar;
             let mut active = theme.scrollbar;

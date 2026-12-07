@@ -1940,6 +1940,11 @@ impl App {
         self.active_drag.is_some()
     }
 
+    /// PeekMD: the value being dragged, if it is a `T` (e.g. `ExternalPaths` from Explorer).
+    pub fn active_drag_value<T: 'static>(&self) -> Option<&T> {
+        self.active_drag.as_ref()?.value.as_ref().downcast_ref::<T>()
+    }
+
     /// Gets the cursor style of the currently active drag operation.
     pub fn active_drag_cursor_style(&self) -> Option<CursorStyle> {
         self.active_drag.as_ref().and_then(|drag| drag.cursor_style)

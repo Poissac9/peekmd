@@ -776,9 +776,12 @@ impl WindowsPlatformInner {
 
     #[inline]
     fn run_foreground_task(&self) -> Option<isize> {
+        let mut n = 0;
         for runnable in self.main_receiver.drain() {
             runnable.run();
+            n += 1;
         }
+        super::util::peek_trace("tasks", n);
         Some(0)
     }
 

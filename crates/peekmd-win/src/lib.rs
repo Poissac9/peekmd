@@ -4,4 +4,5 @@
 
 pub mod instance;
 pub mod register;
+pub mod net;
 pub mod sys;

@@ -36,6 +36,9 @@ pub struct Preview {
     pub suppress_echo: bool,
     pub hovered: bool,
     sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
+    /// web images being downloaded (see `remote_image_path`)
+    fetching: std::collections::HashSet<String>,
+    pub remote_images: bool,
     visible: std::rc::Rc<std::cell::Cell<usize>>,
 }
 
@@ -74,6 +77,8 @@ impl Preview {
             suppress_echo: false,
             hovered: false,
             sbar: Default::default(),
+            fetching: Default::default(),
+            remote_images: true,
             visible,
         }
     }
@@ -95,14 +100,84 @@ impl Preview {
         cx.background_spawn(async move { drop(prev) }).detach();
         self.version = version;
         if old_n > 0 || new_n > 0 {
-            self.list.splice(prefix..prefix + old_n, new_n);
+            self.splice_keep_top(prefix..prefix + old_n, new_n);
         }
         if old.item_ix >= new_len {
             self.suppress_echo = true;
             self.list.scroll_to(ListOffset { item_ix: new_len.saturating_sub(1), offset_in_item: px(0.) });
         }
         crate::bench::note("preview_set_doc_ms", t.elapsed().as_secs_f64() * 1000.0);
+        self.fetch_remote_images(cx);
         cx.notify();
+    }
+
+    /// `ListState::splice` moves the scroll anchor past anything inserted at or before it,
+    /// so replacing the blocks under the top of the view (or loading a document into an
+    /// empty list) jumped to the end. Keep the anchor on the same index instead.
+    fn splice_keep_top(&mut self, range: std::ops::Range<usize>, new_n: usize) {
+        let top = self.list.logical_scroll_top();
+        self.list.splice(range.clone(), new_n);
+        if top.item_ix >= range.start && top.item_ix < range.end.max(range.start + 1) {
+            let n = self.list.item_count();
+            let ix = top.item_ix.min(n.saturating_sub(1));
+            let off = if ix == top.item_ix && range.len() == new_n { top.offset_in_item } else { px(0.) };
+            self.suppress_echo = true;
+            self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: off });
+        }
+    }
+
+    /// Download web images the document links that aren't cached yet, two at a time, and
+    /// re-measure their blocks when each arrives.
+    fn fetch_remote_images(&mut self, cx: &mut Context<Self>) {
+        if !self.remote_images {
+            return;
+        }
+        let mut todo = Vec::new();
+        for b in self.doc.blocks.iter() {
+            if let BlockKind::Image { url, .. } = &b.kind {
+                if is_remote(url) && !self.fetching.contains(url) {
+                    if let Some(p) = remote_image_path(url) {
+                        if !p.exists() {
+                            self.fetching.insert(url.clone());
+                            todo.push((url.clone(), p));
+                        }
+                    }
+                }
+            }
+        }
+        if todo.is_empty() {
+            return;
+        }
+        let todo = std::sync::Arc::new(std::sync::Mutex::new(todo));
+        for _ in 0..2 {
+            let todo = todo.clone();
+            cx.spawn(async move |this, cx| loop {
+                let Some((url, path)) = todo.lock().unwrap().pop() else { break };
+                let p2 = path.clone();
+                let u2 = url.clone();
+                let ok = cx.background_spawn(async move {
+                    if let Some(dir) = p2.parent() {
+                        let _ = std::fs::create_dir_all(dir);
+                    }
+                    peekmd_win::net::download(&u2, &p2).is_ok()
+                }).await;
+                let alive = this.update(cx, |p, cx| {
+                    if ok {
+                        p.fetching.remove(&url);
+                        // the block grows from a one-line placeholder to the picture
+                        let ixs: Vec<usize> = p.doc.blocks.iter().enumerate().filter(|(_, b)| matches!(&b.kind, BlockKind::Image { url: u, .. } if *u == url)).map(|(i, _)| i).collect();
+                        for i in ixs {
+                            p.splice_keep_top(i..i + 1, 1);
+                        }
+                    }
+                    // failures stay in `fetching`, so they aren't retried every edit
+                    cx.notify();
+                });
+                if alive.is_err() {
+                    break;
+                }
+            }).detach();
+        }
     }
 
     pub fn scroll_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
@@ -127,9 +202,28 @@ impl Preview {
 
 }
 
+fn is_remote(url: &str) -> bool {
+    url.starts_with("https://") || url.starts_with("http://")
+}
+
+/// Disk cache location for a web image: `%LOCALAPPDATA%\PeekMD\images\<hash>.img`
+/// (format is sniffed from the bytes when decoding).
+pub fn remote_image_path(url: &str) -> Option<PathBuf> {
+    // FNV-1a 64: stable across runs and builds, unlike std's hasher
+    let mut h: u64 = 0xcbf29ce484222325;
+    for b in url.bytes() {
+        h ^= b as u64;
+        h = h.wrapping_mul(0x100000001b3);
+    }
+    Some(crate::settings::state_dir().join("images").join(format!("{h:016x}.img")))
+}
+
 pub fn resolve_image(base_dir: &Option<PathBuf>, url: &str) -> Option<PathBuf> {
-    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
-        return None; // PeekMD is fully offline: remote images are not fetched
+    if is_remote(url) {
+        return remote_image_path(url);
+    }
+    if url.starts_with("data:") {
+        return None;
     }
     let u = url.split(['?', '#']).next().unwrap_or(url);
     let u = u.strip_prefix("file:///").unwrap_or(u);
@@ -407,7 +501,7 @@ fn render_block(
                 .pl(indent + px(6.))
                 .py(px(2. * s))
                 .child(marker_el)
-                .child(div().flex_1().when(done, |d| d.text_color(t.text_muted)).child(ctx.inline(id, text, false, weak)))
+                .child(div().flex_1().min_w(px(0.)).when(done, |d| d.text_color(t.text_muted)).child(ctx.inline(id, text, false, weak)))
                 .into_any_element()
         }
         BlockKind::Code { lang, text } => div().w_full().py(px(6. * s)).pl(indent).child(ctx.code_block(lang, text)).into_any_element(),
@@ -500,7 +594,7 @@ fn render_block(
             .text_size(px(12.5 * s))
             .text_color(t.text_muted)
             .child(SharedString::from(format!("[{label}]")))
-            .child(div().flex_1().child(ctx.inline(id, text, false, weak)))
+            .child(div().flex_1().min_w(px(0.)).child(ctx.inline(id, text, false, weak)))
             .into_any_element(),
     };
     // block quotes / callouts: a bar per nesting level
@@ -525,7 +619,7 @@ fn render_block(
                 .into_any_element();
         }
         for _ in 0..block.quote {
-            el = div().w_full().flex().flex_row().child(div().w(px(3.)).flex_none().bg(bar).rounded(px(2.))).child(div().flex_1().pl(px(12.)).text_color(t.text_muted).child(el)).into_any_element();
+            el = div().w_full().flex().flex_row().child(div().w(px(3.)).flex_none().bg(bar).rounded(px(2.))).child(div().flex_1().min_w(px(0.)).pl(px(12.)).text_color(t.text_muted).child(el)).into_any_element();
         }
     }
     let max_w = if zen { px(720.) } else { px(980.) };

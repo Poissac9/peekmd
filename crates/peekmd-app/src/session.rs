@@ -24,6 +24,8 @@ pub struct TabState {
 pub struct UiState {
     pub sidebar: Option<bool>,
     pub view: Option<crate::settings::PreviewMode>,
+    /// `view` was picked by the user (sessions before this flag defaulted to split view)
+    pub view_chosen: bool,
     pub zen: bool,
     pub zoom: Option<f32>,
     /// address row + toolbar shown (collapsed by default)

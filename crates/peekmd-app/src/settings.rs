@@ -47,6 +47,9 @@ pub struct Settings {
     /// instant. Off by default.
     pub stay_resident: bool,
     pub single_instance: bool,
+    /// Show images that Markdown files link on the web (fetched once, cached on disk). This
+    /// is PeekMD's only network use; false keeps it fully offline.
+    pub remote_images: bool,
 }
 
 impl Default for Settings {
@@ -60,7 +63,7 @@ impl Default for Settings {
             line_numbers: false,
             tab_size: 4,
             insert_spaces: true,
-            markdown_view: PreviewMode::Split,
+            markdown_view: PreviewMode::Preview,
             sync_scroll: true,
             sidebar: false,
             large_file_mb: 64,
@@ -69,6 +72,7 @@ impl Default for Settings {
             restore_session: true,
             stay_resident: false,
             single_instance: true,
+            remote_images: true,
         }
     }
 }

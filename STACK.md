@@ -147,11 +147,27 @@ gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI over
 
 ### App icon
 
-`tools/make_icon.py` draws `assets/peekmd.ico` (16 to 256 px) with Pillow: a dark rounded
-square with a paper page, whose folded corner and heading line use the app's orange accent.
-Sizes under 40 px drop to two lines. `build.rs` embeds it with `embed-resource` as icon
-resource 1, which GPUI loads for the window and taskbar and the registry entries point to
-(`peekmd.exe,0`).
+`tools/make_icon.py` draws `assets/peekmd.ico` (16 to 256 px) with Pillow: a charcoal rounded
+tile holding a near-black document with a folded corner, and an orange lightning bolt on the
+page. The bolt grows at small sizes so it stays readable at 16 px. `build.rs` embeds it with
+`embed-resource` as icon resource 1, which GPUI loads for the window and taskbar and the
+registry entries point to (`peekmd.exe,0`).
+
+### Web images in Markdown: Windows' URL Moniker, cached on disk
+
+Markdown files often link images on the web (`![](https://...)`). PeekMD downloads each one
+once with `URLDownloadToFileW` (urlmon) on a background thread, two at a time. It writes them
+to `%LOCALAPPDATA%\PeekMD\images\<fnv64(url)>.img`, and GPUI sniffs the format from the
+bytes. Using the system downloader means Windows' proxy settings, TLS and certificate store
+apply, and the exe gains no HTTP or TLS stack. When an image arrives only its block is
+re-measured.
+
+This is the only network access in the app. `remote_images = false` turns it off, and
+failed downloads aren't retried while the file stays open.
+
+A GPUI detail found here: `ListState::splice` moves the scroll anchor past anything inserted
+at or before it. Loading a document into the empty list therefore opened the preview at the
+end, so `splice_keep_top` puts the anchor back.
 
 ## Things that were not done, and why
 - **PGO: not attempted.** Cold start is dominated by the OS loader, the GPU driver,

@@ -73,39 +73,39 @@ pub fn bind_keys(cx: &mut App) {
     ]);
 }
 
-/// Commands listed in the palette: (label, key hint, action).
-fn palette_commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+/// Commands listed in the palette: (icon, label, key hint, action).
+fn palette_commands() -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
     vec![
-        ("New tab", "Ctrl+N", Box::new(NewTab)),
-        ("Open file…", "Ctrl+O", Box::new(OpenFile)),
-        ("Save", "Ctrl+S", Box::new(Save)),
-        ("Save as…", "Ctrl+Shift+S", Box::new(SaveAs)),
-        ("Close tab", "Ctrl+W", Box::new(CloseTab)),
-        ("Find", "Ctrl+F", Box::new(Find)),
-        ("Find and replace", "Ctrl+H", Box::new(FindReplace)),
-        ("Go to line…", "Ctrl+G", Box::new(GotoLine)),
-        ("Toggle word wrap", "Alt+Z", Box::new(ToggleWrap)),
-        ("Toggle line numbers", "", Box::new(ToggleLineNumbers)),
-        ("Markdown: editor only", "", Box::new(ShowEditor)),
-        ("Markdown: split view", "", Box::new(ShowSplit)),
-        ("Markdown: preview only", "", Box::new(ShowPreview)),
-        ("Markdown: cycle view", "Ctrl+E", Box::new(CycleView)),
-        ("Markdown: toggle synced scroll", "", Box::new(ToggleSyncScroll)),
-        ("Zen / reader mode", "F11", Box::new(ToggleZen)),
-        ("Toggle sidebar", "Ctrl+B", Box::new(ToggleSidebar)),
-        ("Zoom in", "Ctrl+=", Box::new(ZoomIn)),
-        ("Zoom out", "Ctrl+-", Box::new(ZoomOut)),
-        ("Reset zoom", "Ctrl+0", Box::new(ZoomReset)),
-        ("Toggle dark / light theme", "", Box::new(ToggleTheme)),
-        ("Large file: toggle tail-follow", "Shift+F", Box::new(ToggleTailFollow)),
-        ("Reload from disk", "F5", Box::new(ReloadFromDisk)),
-        ("Reveal in Explorer", "", Box::new(RevealInExplorer)),
-        ("Copy file path", "", Box::new(CopyPath)),
-        ("Open settings (settings.toml)", "Ctrl+,", Box::new(OpenSettings)),
-        ("Register \"Open with PeekMD\"", "", Box::new(RegisterOpenWith)),
-        ("Quick setup", "", Box::new(QuickSetup)),
-        ("New window", "Ctrl+Shift+N", Box::new(NewWindow)),
-        ("Quit", "Ctrl+Q", Box::new(Quit)),
+        ("plus", "New tab", "Ctrl+N", Box::new(NewTab)),
+        ("folder-open", "Open file…", "Ctrl+O", Box::new(OpenFile)),
+        ("save", "Save", "Ctrl+S", Box::new(Save)),
+        ("file-plus", "Save as…", "Ctrl+Shift+S", Box::new(SaveAs)),
+        ("x", "Close tab", "Ctrl+W", Box::new(CloseTab)),
+        ("search", "Find", "Ctrl+F", Box::new(Find)),
+        ("replace", "Find and replace", "Ctrl+H", Box::new(FindReplace)),
+        ("jump", "Go to line…", "Ctrl+G", Box::new(GotoLine)),
+        ("wrap", "Toggle word wrap", "Alt+Z", Box::new(ToggleWrap)),
+        ("lines", "Toggle line numbers", "", Box::new(ToggleLineNumbers)),
+        ("code", "Markdown: editor only", "", Box::new(ShowEditor)),
+        ("columns", "Markdown: split view", "", Box::new(ShowSplit)),
+        ("eye", "Markdown: preview only", "", Box::new(ShowPreview)),
+        ("refresh", "Markdown: cycle view", "Ctrl+E", Box::new(CycleView)),
+        ("rows", "Markdown: toggle synced scroll", "", Box::new(ToggleSyncScroll)),
+        ("zen", "Zen / reader mode", "F11", Box::new(ToggleZen)),
+        ("panel-left", "Toggle sidebar", "Ctrl+B", Box::new(ToggleSidebar)),
+        ("zoom", "Zoom in", "Ctrl+=", Box::new(ZoomIn)),
+        ("zoom", "Zoom out", "Ctrl+-", Box::new(ZoomOut)),
+        ("zoom", "Reset zoom", "Ctrl+0", Box::new(ZoomReset)),
+        ("moon", "Toggle dark / light theme", "", Box::new(ToggleTheme)),
+        ("tail", "Large file: toggle tail-follow", "Shift+F", Box::new(ToggleTailFollow)),
+        ("refresh", "Reload from disk", "F5", Box::new(ReloadFromDisk)),
+        ("folder", "Reveal in Explorer", "", Box::new(RevealInExplorer)),
+        ("copy", "Copy file path", "", Box::new(CopyPath)),
+        ("settings", "Open settings (settings.toml)", "Ctrl+,", Box::new(OpenSettings)),
+        ("menu", "Register \"Open with PeekMD\"", "", Box::new(RegisterOpenWith)),
+        ("wand", "Quick setup", "", Box::new(QuickSetup)),
+        ("app-window", "New window", "Ctrl+Shift+N", Box::new(NewWindow)),
+        ("power", "Quit", "Ctrl+Q", Box::new(Quit)),
     ]
 }
 
@@ -148,6 +148,8 @@ pub struct Workspace {
     zen: bool,
     tools: bool,
     setup_open: bool,
+    /// the user picked a Markdown view at least once (otherwise the viewer is the default)
+    view_chosen: bool,
     setup_reg: SetupRegistry,
     window_state: Option<WindowState>,
     find_open: bool,
@@ -230,11 +232,12 @@ impl Workspace {
             sidebar: session.ui.sidebar.unwrap_or(settings.sidebar),
             sidebar_scroll: Default::default(),
             sidebar_sbar: Default::default(),
-            view: session.ui.view.unwrap_or(settings.markdown_view),
+            view: if session.ui.view_chosen { session.ui.view.unwrap_or(PreviewMode::Preview) } else { PreviewMode::Preview },
             zoom: session.ui.zoom.unwrap_or(1.0).clamp(0.5, 3.0),
             zen: session.ui.zen,
             tools: session.ui.tools,
             setup_open: !session.ui.setup_closed,
+            view_chosen: session.ui.view_chosen,
             setup_reg: if session.ui.setup_closed { SetupRegistry::default() } else { SetupRegistry::read() },
             window_state: session.window.clone(),
             settings,
@@ -362,8 +365,10 @@ impl Workspace {
             let code: SharedString = self.settings.font_family.clone().into();
             let zoom = self.zoom;
             let zen = self.zen;
+            let remote = self.settings.remote_images;
             let p = cx.new(|cx| {
                 let mut p = Preview::new(theme, ui, code, cx);
+                p.remote_images = remote;
                 p.base_dir = base_dir;
                 p.font_scale = zoom;
                 p.zen = zen;
@@ -412,6 +417,12 @@ impl Workspace {
     }
 
     fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        // the editor is hidden in viewer mode and behind the Quick setup dialog: keys go to
+        // the window then (Esc, shortcuts), not to an invisible text field
+        if self.setup_open || (self.view == PreviewMode::Preview && self.is_markdown_tab(cx)) {
+            window.focus(&self.focus);
+            return;
+        }
         if let Some(e) = self.active_editor() {
             let f = e.read(cx).focus.clone();
             window.focus(&f);
@@ -651,7 +662,7 @@ impl Workspace {
             tabs,
             active: self.active,
             recent: self.session.recent.clone(),
-            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), zen: self.zen, zoom: Some(self.zoom), tools: self.tools, setup_closed: !self.setup_open },
+            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), view_chosen: self.view_chosen, zen: self.zen, zoom: Some(self.zoom), tools: self.tools, setup_closed: !self.setup_open },
             window: self.window_state.clone(),
         }
     }
@@ -1079,7 +1090,6 @@ impl Workspace {
             return;
         }
         self.sidebar = s.sidebar;
-        self.view = s.markdown_view;
         self.settings = s;
         self.apply_editor_config(cx);
         self.apply_theme(window, cx);
@@ -1248,9 +1258,9 @@ impl Workspace {
         cx.notify();
     }
 
-    fn palette_matches(&self, cx: &App) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+    fn palette_matches(&self, cx: &App) -> Vec<(&'static str, &'static str, &'static str, Box<dyn Action>)> {
         let q = self.overlay_input.read(cx).text().to_string();
-        palette_commands().into_iter().filter(|(l, _, _)| fuzzy(l, &q)).collect()
+        palette_commands().into_iter().filter(|(_, l, _, _)| fuzzy(l, &q)).collect()
     }
 
     fn on_overlay_input(&mut self, _: &Entity<LineInput>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -1271,7 +1281,7 @@ impl Workspace {
             }
             (Overlay::Palette, InputEvent::Submit { .. }) => {
                 let m = self.palette_matches(cx);
-                if let Some((_, _, a)) = m.into_iter().nth(self.palette_sel) {
+                if let Some((_, _, _, a)) = m.into_iter().nth(self.palette_sel) {
                     self.run_palette(a, window, cx);
                 }
             }
@@ -1302,6 +1312,11 @@ impl Workspace {
     }
 
     fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.setup_open && self.overlay == Overlay::None {
+            self.close_quick_setup(cx);
+            self.focus_editor(window, cx);
+            return;
+        }
         if self.overlay != Overlay::None {
             self.overlay = Overlay::None;
         } else if self.find_open {
@@ -1326,6 +1341,7 @@ impl Workspace {
 
     fn set_view(&mut self, v: PreviewMode, window: &mut Window, cx: &mut Context<Self>) {
         self.view = v;
+        self.view_chosen = true;
         self.save_session(cx);
         if v == PreviewMode::Preview {
             window.focus(&self.focus);
@@ -1455,6 +1471,13 @@ impl Workspace {
             .flex_none()
             .pl(px(8.))
             .gap(px(6.))
+            .child(self.icon_button("palette-open", "command", self.overlay == Overlay::Palette).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                if this.overlay == Overlay::Palette {
+                    this.close_overlays(window, cx);
+                } else {
+                    this.open_overlay(Overlay::Palette, window, cx);
+                }
+            })))
             .child(
                 self.icon_button("sidebar-toggle", "panel-left", false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
@@ -1700,9 +1723,9 @@ impl Workspace {
             .bg(t.pill_bg)
             .border_1()
             .border_color(t.card_border)
-            .child(seg("seg-editor", "pen", PreviewMode::Editor))
-            .child(seg("seg-split", "columns", PreviewMode::Split))
             .child(seg("seg-preview", "eye", PreviewMode::Preview))
+            .child(seg("seg-editor", "code", PreviewMode::Editor))
+            .child(seg("seg-split", "columns", PreviewMode::Split))
     }
 
     fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1949,6 +1972,27 @@ impl Workspace {
             .text_size(px(13.))
             .text_color(t.text_muted)
             .whitespace_nowrap()
+            .child(
+                div()
+                    .id("status-setup")
+                    .flex_none()
+                    .ml(px(-8.))
+                    .size(px(26.))
+                    .rounded(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .when(self.setup_open, |d| d.bg(t.sel_item_bg))
+                    .hover(|s| s.bg(t.chrome_hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if this.setup_open {
+                            this.close_quick_setup(cx);
+                        } else {
+                            this.open_quick_setup(cx);
+                        }
+                    }))
+                    .child(icon("wand", t.accent, 15.)),
+            )
             .child(div().flex().flex_row().items_center().gap(px(18.)).flex_1().min_w(px(0.)).overflow_hidden().children(left.into_iter().map(seg)))
             .child(div().flex().flex_row().items_center().gap(px(18.)).flex_none().children(right.into_iter().map(seg)))
     }
@@ -1984,13 +2028,25 @@ impl Workspace {
                     .items_center()
                     .gap(px(8.))
                     .child(icon(if self.overlay == Overlay::Goto { "jump" } else { "command" }, t.icon, 15.))
-                    .child(div().flex_1().child(self.overlay_input.clone())),
+                    .child(div().flex_1().child(self.overlay_input.clone()))
+                    .child(
+                        div()
+                            .id("overlay-close")
+                            .size(px(24.))
+                            .rounded(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(t.chrome_hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.close_overlays(window, cx)))
+                            .child(icon("x", t.icon, 13.)),
+                    ),
             );
         if self.overlay == Overlay::Palette {
             let items = self.palette_matches(cx);
             let sel = self.palette_sel.min(items.len().saturating_sub(1));
             let start = sel.saturating_sub(11);
-            for (i, (label, keys, _)) in items.into_iter().enumerate().skip(start).take(12) {
+            for (i, (ico, label, keys, _)) in items.into_iter().enumerate().skip(start).take(12) {
                 card = card.child(
                     div()
                         .id(("cmd", i))
@@ -2006,16 +2062,36 @@ impl Workspace {
                         .when(i == sel, |d| d.bg(t.sel_item_bg).border_color(t.sel_item_border).text_color(t.text))
                         .when(i != sel, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
                         .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            if let Some((_, _, a)) = this.palette_matches(cx).into_iter().nth(i) {
+                            if let Some((_, _, _, a)) = this.palette_matches(cx).into_iter().nth(i) {
                                 this.run_palette(a, window, cx);
                             }
                         }))
+                        .gap(px(10.))
+                        .child(icon(ico, if i == sel { t.accent } else { t.icon }, 15.))
                         .child(div().flex_1().child(label))
                         .child(div().text_size(px(12.)).text_color(t.text_faint).child(keys)),
                 );
             }
         }
-        Some(div().absolute().top(px(56.)).left_0().right_0().flex().justify_center().child(card).into_any_element())
+        // click anywhere outside the card closes it; the palette opens under its title-bar
+        // button (top left), go-to-line stays centred
+        let card = card.on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let palette = self.overlay == Overlay::Palette;
+        Some(
+            div()
+                .id("overlay-backdrop")
+                .absolute()
+                .top_0()
+                .left_0()
+                .size_full()
+                .flex()
+                .flex_col()
+                .when(palette, |d| d.items_start().pt(px(44.)).pl(px(8.)))
+                .when(!palette, |d| d.items_center().pt(px(56.)))
+                .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, window, cx| this.close_overlays(window, cx)))
+                .child(card)
+                .into_any_element(),
+        )
     }
 }
 
@@ -2030,6 +2106,11 @@ impl Render for Workspace {
                 window.set_window_title(&title);
                 self.last_title = title;
             }
+        }
+        if !self.focus.contains_focused(window, cx) && self.overlay == Overlay::None {
+            // focus was on something no longer drawn (e.g. the editor after switching to the
+            // viewer): take it back so keyboard shortcuts keep working
+            window.focus(&self.focus);
         }
         let mut root = div()
             .id("workspace")
@@ -2220,7 +2301,6 @@ impl Render for Workspace {
                     .flex_col()
                     .flex_1()
                     .min_w(px(0.))
-                    .when(self.setup_open && !zen, |d| d.child(self.render_setup(cx)))
                     .child(card),
             );
         root = root.child(main);
@@ -2231,6 +2311,35 @@ impl Render for Workspace {
         }
         if let Some(o) = self.render_overlay(cx) {
             root = root.child(o);
+        }
+        if self.setup_open {
+            let t = &self.theme;
+            let mut dim = t.window_bg;
+            dim.a = 0.72;
+            root = root.child(
+                div()
+                    .id("setup-backdrop")
+                    .occlude()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full()
+                    .bg(dim)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .p(px(24.))
+                    .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.close_quick_setup(cx)))
+                    .child(
+                        div()
+                            .w(px(940.))
+                            .max_w_full()
+                            .shadow_lg()
+                            .rounded(px(12.))
+                            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(self.render_setup(cx)),
+                    ),
+            );
         }
         if let Some((msg, _)) = &self.toast {
             root = root.child(
@@ -2310,7 +2419,7 @@ impl SetupItem {
             SetupItem::Reopen => "Reopen your files",
             SetupItem::StartWithWindows => "Start with Windows",
             SetupItem::Autosave => "Save automatically",
-            SetupItem::PreviewBeside => "Preview next to Markdown",
+            SetupItem::PreviewBeside => "Source next to the preview",
             SetupItem::OneWindow => "One window, many tabs",
         }
     }
@@ -2322,7 +2431,7 @@ impl SetupItem {
             SetupItem::Reopen => "Tabs, unsaved changes and layout come back next time",
             SetupItem::StartWithWindows => "Starts in the background when you sign in",
             SetupItem::Autosave => "Writes changes to the file after 10 seconds of quiet",
-            SetupItem::PreviewBeside => "Markdown opens with the live preview beside the text",
+            SetupItem::PreviewBeside => "Show the Markdown source and the rendered page side by side",
             SetupItem::OneWindow => "Opening another file adds a tab instead of a window",
         }
     }
@@ -2338,7 +2447,7 @@ impl Workspace {
             SetupItem::Reopen => self.settings.restore_session,
             SetupItem::StartWithWindows => r.run_at_login,
             SetupItem::Autosave => self.settings.autosave_secs > 0,
-            SetupItem::PreviewBeside => self.settings.markdown_view == PreviewMode::Split,
+            SetupItem::PreviewBeside => self.view == PreviewMode::Split,
             SetupItem::OneWindow => self.settings.single_instance,
         }
     }
@@ -2346,6 +2455,12 @@ impl Workspace {
     pub fn open_quick_setup(&mut self, cx: &mut Context<Self>) {
         self.setup_reg = SetupRegistry::read();
         self.setup_open = true;
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    pub fn close_quick_setup(&mut self, cx: &mut Context<Self>) {
+        self.setup_open = false;
         self.save_session(cx);
         cx.notify();
     }
@@ -2390,9 +2505,7 @@ impl Workspace {
             SetupItem::Reopen => self.settings.restore_session = !on,
             SetupItem::Autosave => self.settings.autosave_secs = if on { 0 } else { 10 },
             SetupItem::PreviewBeside => {
-                self.settings.markdown_view = if on { PreviewMode::Editor } else { PreviewMode::Split };
-                let v = self.settings.markdown_view;
-                self.set_view(v, window, cx);
+                self.set_view(if on { PreviewMode::Preview } else { PreviewMode::Split }, window, cx);
             }
             SetupItem::OneWindow => self.settings.single_instance = !on,
         }
@@ -2475,16 +2588,29 @@ impl Workspace {
                         .min_w(px(0.))
                         .gap(px(3.))
                         .child(div().text_size(px(16.)).text_color(t.text).child(item.title()))
-                        .child(div().text_size(px(14.)).text_color(t.text_muted).whitespace_nowrap().overflow_hidden().text_ellipsis().child(item.detail())),
+                        .child(div().text_size(px(14.)).text_color(t.text_muted).child(item.detail())),
                 )
                 .child(control)
         };
-        let left: Vec<AnyElement> = SETUP_LEFT.iter().map(|i| row(*i, cx).into_any_element()).collect();
-        let right: Vec<AnyElement> = SETUP_RIGHT.iter().map(|i| row(*i, cx).into_any_element()).collect();
+        // one row per pair, so both columns line up even when a description wraps
+        let pairs: Vec<AnyElement> = SETUP_LEFT
+            .iter()
+            .zip(SETUP_RIGHT.iter())
+            .map(|(l, r)| {
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(36.))
+                    .py(px(4.))
+                    .child(div().flex_1().min_w(px(0.)).child(row(*l, cx)))
+                    .child(div().flex_1().min_w(px(0.)).child(row(*r, cx)))
+                    .into_any_element()
+            })
+            .collect();
         div()
             .id("quick-setup")
             .flex_none()
-            .mb(px(8.))
             .px(px(22.))
             .pt(px(16.))
             .pb(px(14.))
@@ -2505,11 +2631,7 @@ impl Workspace {
                     .child(div().text_size(px(17.)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(t.text).child("Quick setup"))
                     .child(div().text_size(px(14.)).text_color(t.text_faint).child(SharedString::from(format!("{on_count} / {}", all.len()))))
                     .child(div().flex_1())
-                    .child(self.icon_button("setup-close", "x", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.setup_open = false;
-                        this.save_session(cx);
-                        cx.notify();
-                    }))),
+                    .child(self.icon_button("setup-close", "x", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.close_quick_setup(cx)))),
             )
             .child(
                 div()
@@ -2518,13 +2640,6 @@ impl Workspace {
                     .pb(px(6.))
                     .child("What we suggest to get the most out of PeekMD. Nothing turns on unless you turn it on; everything can be undone here or in Settings."),
             )
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .gap(px(48.))
-                    .child(div().flex().flex_col().flex_1().min_w(px(0.)).children(left))
-                    .child(div().flex().flex_col().flex_1().min_w(px(0.)).children(right)),
-            )
+            .child(div().flex().flex_col().children(pairs))
     }
 }

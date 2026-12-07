@@ -8,7 +8,9 @@ A fast Markdown and text viewer/editor for Windows, written in Rust.
   load time, including 1 GiB logs. Only the visible lines are decoded and drawn.
 - **Native Markdown preview.** No browser engine. Split view or toggle, synced scroll, an
   outline, and a Zen mode.
-- **Portable.** A single exe of about 8.6 MiB, fully offline, no telemetry, MIT licensed.
+- **Portable.** A single exe of about 8.7 MiB, no telemetry, MIT licensed. The only network
+  use is downloading images that a Markdown file links on the web (`remote_images = false`
+  turns it off).
 
 Measured numbers and method are in [BENCHMARKS.md](BENCHMARKS.md). Design decisions and
 rejected alternatives are in [STACK.md](STACK.md).
@@ -16,13 +18,17 @@ rejected alternatives are in [STACK.md](STACK.md).
 ## First run
 
 PeekMD opens maximized with only the text: no line numbers, no sidebar, no address row or
-toolbar. The chevron in the title bar shows the address row and toolbar; Ctrl+B shows the
+toolbar. Markdown files open in the viewer, full window. The eye, code and split buttons in
+the title bar switch between viewer, source and both side by side, and the last choice is
+kept. The ⌘ button at the top left opens the command palette (also Ctrl+Shift+P or F1); Esc
+or a click outside closes it. The chevron in the title bar shows the address row and toolbar; Ctrl+B shows the
 sidebar; line numbers are in the palette and Settings. Whatever you open or turn on is
 remembered: tabs, layout (sidebar, view, Zen, zoom, toolbar), window position and size,
 word wrap, line numbers and synced scroll.
 
-**Quick setup** appears above the text on first run, and later from the palette
-("Quick setup"). Each switch does one thing and can be turned off again:
+**Quick setup** is a dialog that appears once, on first run. Esc, the X button or a click
+outside closes it. The wand button at the bottom left of the status bar (or "Quick setup" in
+the palette) opens it again. Each switch does one thing and can be turned off again:
 
 | Switch | What it does |
 |---|---|
@@ -32,7 +38,7 @@ word wrap, line numbers and synced scroll.
 | Reopen your files | session restore |
 | Start with Windows | `HKCU\...\Run` entry that starts `peekmd --background` (no window) |
 | Save automatically | autosave after 10 s of quiet |
-| Preview next to Markdown | Markdown opens in split view |
+| Source next to the preview | Markdown opens in split view |
 | One window, many tabs | single instance |
 
 ## Features
@@ -108,7 +114,7 @@ word_wrap = true
 line_numbers = true
 tab_size = 4
 insert_spaces = true
-markdown_view = "split"     # "editor" | "split" | "preview"
+markdown_view = "preview"   # "editor" | "split" | "preview"
 sync_scroll = true
 sidebar = true
 large_file_mb = 64          # memory-map files this size or bigger
@@ -117,6 +123,7 @@ autosave_secs = 0           # 0 = off
 restore_session = true
 stay_resident = false       # keep the process alive after the last window closes
 single_instance = true
+remote_images = true        # show web images linked from Markdown (cached in %LOCALAPPDATA%\PeekMD\images)
 ```
 
 Environment variables (diagnostics):

@@ -1,0 +1,2120 @@
+//! The window root: client-side title bar with tab pills, address row, sidebar (outline, open
+//! files, recent), a rounded content card holding the editor and the Markdown preview, and the
+//! status bar. Layout and colors follow the rustyfiles look.
+
+use crate::bench;
+use crate::editor::{Editor, EditorConfig, EditorEvent};
+use crate::icons::icon_path;
+use crate::input::{InputEvent, LineInput};
+use crate::preview::{Preview, PreviewEvent};
+use crate::session::{self, Session, TabState};
+use crate::settings::{PreviewMode, Settings, ThemeSetting, settings_path};
+use crate::theme::{Theme, ThemeMode};
+use futures::StreamExt;
+use futures::channel::mpsc;
+use gpui::{
+    Action, AnyElement, App, ClickEvent, Context, Entity, ExternalPaths, FocusHandle, Focusable, KeyBinding,
+    PathPromptOptions, PromptLevel, Rgba, ScrollWheelEvent, SharedString, Subscription, Task, Window,
+    WindowAppearance, WindowControlArea, actions, div, prelude::*, px, svg,
+};
+use peekmd_core::document::Document;
+use peekmd_core::highlight::Lang;
+use peekmd_core::search::Query;
+use peekmd_core::{EditKind, Selection};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+actions!(
+    workspace,
+    [
+        NewTab, OpenFile, Save, SaveAs, CloseTab, NextTab, PrevTab, Find, FindReplace, FindNext, FindPrev, GotoLine,
+        ToggleWrap, ToggleLineNumbers, CycleView, ShowEditor, ShowSplit, ShowPreview, ToggleZen, ToggleSidebar,
+        CommandPalette, ZoomIn, ZoomOut, ZoomReset, ReloadFromDisk, OpenSettings, ToggleTheme, NewWindow,
+        RevealInExplorer, Quit, ToggleSyncScroll, CloseOverlay, ToggleTailFollow, CopyPath, RegisterOpenWith
+    ]
+);
+
+pub fn bind_keys(cx: &mut App) {
+    let c = Some("Workspace");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-n", NewTab, c),
+        KeyBinding::new("ctrl-t", NewTab, c),
+        KeyBinding::new("ctrl-o", OpenFile, c),
+        KeyBinding::new("ctrl-s", Save, c),
+        KeyBinding::new("ctrl-shift-s", SaveAs, c),
+        KeyBinding::new("ctrl-w", CloseTab, c),
+        KeyBinding::new("ctrl-f4", CloseTab, c),
+        KeyBinding::new("ctrl-tab", NextTab, c),
+        KeyBinding::new("ctrl-pagedown", NextTab, c),
+        KeyBinding::new("ctrl-shift-tab", PrevTab, c),
+        KeyBinding::new("ctrl-pageup", PrevTab, c),
+        KeyBinding::new("ctrl-f", Find, c),
+        KeyBinding::new("ctrl-h", FindReplace, c),
+        KeyBinding::new("f3", FindNext, c),
+        KeyBinding::new("shift-f3", FindPrev, c),
+        KeyBinding::new("ctrl-g", GotoLine, c),
+        KeyBinding::new("alt-z", ToggleWrap, c),
+        KeyBinding::new("ctrl-e", CycleView, c),
+        KeyBinding::new("f11", ToggleZen, c),
+        KeyBinding::new("ctrl-b", ToggleSidebar, c),
+        KeyBinding::new("ctrl-shift-p", CommandPalette, c),
+        KeyBinding::new("f1", CommandPalette, c),
+        KeyBinding::new("ctrl-=", ZoomIn, c),
+        KeyBinding::new("ctrl-+", ZoomIn, c),
+        KeyBinding::new("ctrl-shift-=", ZoomIn, c),
+        KeyBinding::new("ctrl--", ZoomOut, c),
+        KeyBinding::new("ctrl-0", ZoomReset, c),
+        KeyBinding::new("ctrl-shift-n", NewWindow, c),
+        KeyBinding::new("ctrl-,", OpenSettings, c),
+        KeyBinding::new("f5", ReloadFromDisk, c),
+        KeyBinding::new("escape", CloseOverlay, c),
+        KeyBinding::new("ctrl-q", Quit, c),
+    ]);
+}
+
+/// Commands listed in the palette: (label, key hint, action).
+fn palette_commands() -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+    vec![
+        ("New tab", "Ctrl+N", Box::new(NewTab)),
+        ("Open file…", "Ctrl+O", Box::new(OpenFile)),
+        ("Save", "Ctrl+S", Box::new(Save)),
+        ("Save as…", "Ctrl+Shift+S", Box::new(SaveAs)),
+        ("Close tab", "Ctrl+W", Box::new(CloseTab)),
+        ("Find", "Ctrl+F", Box::new(Find)),
+        ("Find and replace", "Ctrl+H", Box::new(FindReplace)),
+        ("Go to line…", "Ctrl+G", Box::new(GotoLine)),
+        ("Toggle word wrap", "Alt+Z", Box::new(ToggleWrap)),
+        ("Toggle line numbers", "", Box::new(ToggleLineNumbers)),
+        ("Markdown: editor only", "", Box::new(ShowEditor)),
+        ("Markdown: split view", "", Box::new(ShowSplit)),
+        ("Markdown: preview only", "", Box::new(ShowPreview)),
+        ("Markdown: cycle view", "Ctrl+E", Box::new(CycleView)),
+        ("Markdown: toggle synced scroll", "", Box::new(ToggleSyncScroll)),
+        ("Zen / reader mode", "F11", Box::new(ToggleZen)),
+        ("Toggle sidebar", "Ctrl+B", Box::new(ToggleSidebar)),
+        ("Zoom in", "Ctrl+=", Box::new(ZoomIn)),
+        ("Zoom out", "Ctrl+-", Box::new(ZoomOut)),
+        ("Reset zoom", "Ctrl+0", Box::new(ZoomReset)),
+        ("Toggle dark / light theme", "", Box::new(ToggleTheme)),
+        ("Large file: toggle tail-follow", "Shift+F", Box::new(ToggleTailFollow)),
+        ("Reload from disk", "F5", Box::new(ReloadFromDisk)),
+        ("Reveal in Explorer", "", Box::new(RevealInExplorer)),
+        ("Copy file path", "", Box::new(CopyPath)),
+        ("Open settings (settings.toml)", "Ctrl+,", Box::new(OpenSettings)),
+        ("Register \"Open with PeekMD\"", "", Box::new(RegisterOpenWith)),
+        ("New window", "Ctrl+Shift+N", Box::new(NewWindow)),
+        ("Quit", "Ctrl+Q", Box::new(Quit)),
+    ]
+}
+
+fn fuzzy(hay: &str, needle: &str) -> bool {
+    let mut it = hay.chars().flat_map(char::to_lowercase);
+    needle.chars().flat_map(char::to_lowercase).filter(|c| !c.is_whitespace()).all(|n| it.any(|h| h == n))
+}
+
+pub struct Tab {
+    pub editor: Entity<Editor>,
+    pub preview: Option<Entity<Preview>>,
+    md_task: Option<Task<()>>,
+    pub recovery_id: Option<String>,
+    recovery_version: u64,
+    saved_at: Option<Instant>,
+    _subs: Vec<Subscription>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Overlay {
+    None,
+    Palette,
+    Goto,
+}
+
+pub struct Workspace {
+    pub tabs: Vec<Tab>,
+    pub active: usize,
+    pub settings: Settings,
+    pub theme: Theme,
+    zoom: f32,
+    sidebar: bool,
+    view: PreviewMode,
+    zen: bool,
+    find_open: bool,
+    replace_open: bool,
+    find_case: bool,
+    find_regex: bool,
+    find_word: bool,
+    find_input: Entity<LineInput>,
+    replace_input: Entity<LineInput>,
+    overlay: Overlay,
+    overlay_input: Entity<LineInput>,
+    palette_sel: usize,
+    toast: Option<(SharedString, Instant)>,
+    pub session: Session,
+    opened_ms: Option<f64>,
+    focus: FocusHandle,
+    watcher: Option<notify::RecommendedWatcher>,
+    watched: Vec<PathBuf>,
+    watch_tx: Option<mpsc::UnboundedSender<PathBuf>>,
+    last_recovery: Instant,
+    pub warm_probe: Option<(u64, PathBuf)>,
+    last_title: String,
+    _tasks: Vec<Task<()>>,
+    _subs: Vec<Subscription>,
+}
+
+pub fn theme_for(setting: ThemeSetting, appearance: WindowAppearance) -> Theme {
+    match setting {
+        ThemeSetting::Dark => Theme::dark(),
+        ThemeSetting::Light => Theme::light(),
+        ThemeSetting::System => match appearance {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Theme::light(),
+            _ => Theme::dark(),
+        },
+    }
+}
+
+fn icon(name: &'static str, color: Rgba, size: f32) -> gpui::Svg {
+    svg().path(icon_path(name)).size(px(size)).flex_none().text_color(color)
+}
+
+fn file_title(p: &Option<PathBuf>) -> String {
+    p.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
+}
+
+fn same_path(a: &Path, b: &Path) -> bool {
+    a == b || a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
+}
+
+impl Workspace {
+    pub fn new(docs: Vec<Document>, settings: Settings, session: Session, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let theme = theme_for(settings.theme, window.appearance());
+        let find_input = cx.new(|cx| LineInput::new("Find", theme.clone(), cx));
+        let replace_input = cx.new(|cx| LineInput::new("Replace with", theme.clone(), cx));
+        let overlay_input = cx.new(|cx| LineInput::new("", theme.clone(), cx));
+        let subs = vec![
+            cx.subscribe_in(&find_input, window, Self::on_find_input),
+            cx.subscribe_in(&replace_input, window, Self::on_replace_input),
+            cx.subscribe_in(&overlay_input, window, Self::on_overlay_input),
+            cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx)),
+        ];
+        let mut ws = Workspace {
+            tabs: Vec::new(),
+            active: 0,
+            sidebar: settings.sidebar,
+            view: settings.markdown_view,
+            settings,
+            theme,
+            zoom: 1.0,
+            zen: false,
+            find_open: false,
+            replace_open: false,
+            find_case: false,
+            find_regex: false,
+            find_word: false,
+            find_input,
+            replace_input,
+            overlay: Overlay::None,
+            overlay_input,
+            palette_sel: 0,
+            toast: None,
+            session,
+            opened_ms: None,
+            focus: cx.focus_handle(),
+            watcher: None,
+            watched: Vec::new(),
+            watch_tx: None,
+            last_recovery: Instant::now(),
+            warm_probe: None,
+            last_title: String::new(),
+            _tasks: Vec::new(),
+            _subs: subs,
+        };
+        for d in docs {
+            ws.add_tab(d, window, cx);
+        }
+        if ws.tabs.is_empty() {
+            ws.add_tab(Document::empty(), window, cx);
+        }
+        ws.active = 0;
+        ws.focus_editor(window, cx);
+        ws
+    }
+
+    /// Work that is not needed for the first frame: file watcher, timers.
+    pub fn set_opened_ms(&mut self, ms: f64, cx: &mut Context<Self>) {
+        self.opened_ms = Some(ms);
+        cx.notify();
+    }
+
+    pub fn start_background(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (tx, mut rx) = mpsc::unbounded::<PathBuf>();
+        let tx2 = tx.clone();
+        let watcher = notify::recommended_watcher(move |res: notify::Result<notify::Event>| {
+            if let Ok(ev) = res {
+                if matches!(ev.kind, notify::EventKind::Modify(_) | notify::EventKind::Create(_)) {
+                    for p in ev.paths {
+                        let _ = tx2.unbounded_send(p);
+                    }
+                }
+            }
+        });
+        self.watcher = watcher.ok();
+        self.watch_tx = Some(tx);
+        if let Some(dir) = settings_path().parent() {
+            let _ = std::fs::create_dir_all(dir);
+            self.watch(dir.to_path_buf());
+        }
+        let paths: Vec<PathBuf> = self.tabs.iter().filter_map(|t| t.editor.read(cx).doc.path.clone()).collect();
+        for p in paths {
+            self.watch(p);
+        }
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            while let Some(p) = rx.next().await {
+                // coalesce bursts (editors often write a file in several steps)
+                cx.background_executor().timer(Duration::from_millis(60)).await;
+                let mut set = vec![p];
+                while let Ok(q) = rx.try_recv() {
+                    if !set.contains(&q) {
+                        set.push(q);
+                    }
+                }
+                if this.update_in(cx, |this, window, cx| for p in set { this.on_disk_change(p, window, cx) }).is_err() {
+                    break;
+                }
+            }
+        }));
+        self._tasks.push(cx.spawn_in(window, async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                if this.update_in(cx, |this, window, cx| this.tick(window, cx)).is_err() {
+                    break;
+                }
+            }
+        }));
+    }
+
+    fn watch(&mut self, p: PathBuf) {
+        use notify::Watcher;
+        if self.watched.iter().any(|w| w == &p) {
+            return;
+        }
+        if let Some(w) = self.watcher.as_mut() {
+            if w.watch(&p, notify::RecursiveMode::NonRecursive).is_ok() {
+                self.watched.push(p);
+            }
+        }
+    }
+
+    // ------------------------------------------------------------ tabs
+
+    fn editor_config(&self) -> EditorConfig {
+        EditorConfig {
+            font_family: self.settings.font_family.clone().into(),
+            font_size: (self.settings.font_size * self.zoom).clamp(6.0, 72.0),
+            wrap: self.settings.word_wrap,
+            line_numbers: self.settings.line_numbers,
+            tab_size: self.settings.tab_size.max(1),
+            insert_spaces: self.settings.insert_spaces,
+        }
+    }
+
+    pub fn add_tab(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let cfg = self.editor_config();
+        let theme = self.theme.clone();
+        let base_dir = doc.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
+        let editor = cx.new(|cx| Editor::new(doc, cfg, theme.clone(), cx));
+        let mut subs = vec![cx.subscribe_in(&editor, window, Self::on_editor_event)];
+        let preview = if editor.read(cx).lang == Lang::Markdown {
+            let ui: SharedString = self.settings.ui_font_family.clone().into();
+            let code: SharedString = self.settings.font_family.clone().into();
+            let zoom = self.zoom;
+            let zen = self.zen;
+            let p = cx.new(|cx| {
+                let mut p = Preview::new(theme, ui, code, cx);
+                p.base_dir = base_dir;
+                p.font_scale = zoom;
+                p.zen = zen;
+                p
+            });
+            subs.push(cx.subscribe_in(&p, window, Self::on_preview_event));
+            Some(p)
+        } else {
+            None
+        };
+        // Replace a pristine untitled tab instead of stacking another one.
+        if self.tabs.len() == 1 {
+            let e = self.tabs[0].editor.read(cx);
+            if e.doc.path.is_none() && e.doc.is_empty() && !e.doc.is_dirty() {
+                self.tabs.clear();
+            }
+        }
+        self.tabs.push(Tab {
+            editor,
+            preview,
+            md_task: None,
+            recovery_id: None,
+            recovery_version: 0,
+            saved_at: None,
+            _subs: subs,
+        });
+        let ix = self.tabs.len() - 1;
+        self.active = ix;
+        self.schedule_md(ix, Duration::ZERO, cx);
+        cx.notify();
+        ix
+    }
+
+    fn tab_ix_for_editor(&self, e: &Entity<Editor>) -> Option<usize> {
+        self.tabs.iter().position(|t| &t.editor == e)
+    }
+
+    fn tab_ix_for_preview(&self, p: &Entity<Preview>) -> Option<usize> {
+        self.tabs.iter().position(|t| t.preview.as_ref() == Some(p))
+    }
+
+    pub fn active_editor(&self) -> Option<&Entity<Editor>> {
+        self.tabs.get(self.active).map(|t| &t.editor)
+    }
+
+    fn focus_editor(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(e) = self.active_editor() {
+            let f = e.read(cx).focus.clone();
+            window.focus(&f);
+        }
+    }
+
+    pub fn activate(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix < self.tabs.len() {
+            self.active = ix;
+            if self.find_open {
+                self.push_query(cx);
+            }
+            self.focus_editor(window, cx);
+            self.save_session(cx);
+            cx.notify();
+        }
+    }
+
+    pub fn open_path(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let path = std::path::absolute(&path).unwrap_or(path);
+        if let Some(ix) = self.tabs.iter().position(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|p| same_path(p, &path))) {
+            self.activate(ix, window, cx);
+            return;
+        }
+        if path.is_dir() {
+            self.show_toast(format!("{} is a folder", path.display()), cx);
+            return;
+        }
+        let t0 = Instant::now();
+        let threshold = self.settings.large_file_mb.max(1) << 20;
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let p2 = path.clone();
+            let res = cx.background_spawn(async move { Document::load(&p2, threshold) }).await;
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(doc) => {
+                    this.add_loaded(doc, t0, window, cx);
+                }
+                Err(e) => this.show_toast(format!("Can't open {}: {e}", path.display()), cx),
+            })
+            .ok();
+        });
+        task.detach();
+    }
+
+    pub fn add_loaded(&mut self, doc: Document, t0: Instant, window: &mut Window, cx: &mut Context<Self>) {
+        let path = doc.path.clone();
+        self.add_tab(doc, window, cx);
+        self.opened_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
+        if let Some(p) = path {
+            self.session.push_recent(p.clone());
+            self.watch(p);
+        }
+        self.focus_editor(window, cx);
+        self.save_session(cx);
+        if let Some((t0_ft, out)) = self.warm_probe.take() {
+            window.on_next_frame(move |_, _| {
+                let ms = (peekmd_win::sys::now_filetime().saturating_sub(t0_ft)) as f64 / 10_000.0;
+                let _ = std::fs::write(out, format!("{{\n  \"forwarded_open_to_paint_ms\": {ms:.2}\n}}\n"));
+            });
+        }
+    }
+
+    fn close_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if ix >= self.tabs.len() {
+            return;
+        }
+        let dirty = self.tabs[ix].editor.read(cx).doc.is_dirty();
+        if dirty {
+            let name = file_title(&self.tabs[ix].editor.read(cx).doc.path);
+            let rx = window.prompt(
+                PromptLevel::Warning,
+                &format!("Save changes to {name}?"),
+                Some("Your changes will be lost if you don't save them."),
+                &["Save", "Don't save", "Cancel"],
+                cx,
+            );
+            let editor = self.tabs[ix].editor.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let Ok(answer) = rx.await else { return };
+                this.update_in(cx, |this, window, cx| {
+                    let Some(ix) = this.tab_ix_for_editor(&editor) else { return };
+                    match answer {
+                        0 => {
+                            this.active = ix;
+                            if this.save_active(false, window, cx) {
+                                this.remove_tab(ix, window, cx);
+                            }
+                        }
+                        1 => this.remove_tab(ix, window, cx),
+                        _ => {}
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return;
+        }
+        self.remove_tab(ix, window, cx);
+    }
+
+    fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let tab = self.tabs.remove(ix);
+        if let Some(id) = &tab.recovery_id {
+            session::remove_recovery(id);
+        }
+        if self.tabs.is_empty() {
+            self.add_tab(Document::empty(), window, cx);
+        }
+        self.active = self.active.min(self.tabs.len() - 1);
+        if ix < self.active || self.active >= self.tabs.len() {
+            self.active = self.active.saturating_sub(1).min(self.tabs.len() - 1);
+        }
+        self.focus_editor(window, cx);
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ saving
+
+    /// Returns false if a dialog was needed (Save As) and the save happens later.
+    fn save_active(&mut self, force_dialog: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(tab) = self.tabs.get(self.active) else { return true };
+        let editor = tab.editor.clone();
+        let path = editor.read(cx).doc.path.clone();
+        match path {
+            Some(p) if !force_dialog => {
+                self.save_to(editor, p, cx);
+                true
+            }
+            _ => {
+                let dir = path
+                    .as_ref()
+                    .and_then(|p| p.parent().map(Path::to_path_buf))
+                    .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
+                    .unwrap_or_default();
+                let name = path.as_ref().map(|p| file_title(&Some(p.clone()))).unwrap_or_else(|| "Untitled.md".into());
+                let rx = cx.prompt_for_new_path(&dir, Some(&name));
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(p))) = rx.await {
+                        this.update_in(cx, |this, _window, cx| {
+                            editor.update(cx, |e, _| {
+                                e.lang = Lang::from_path(&p);
+                                e.doc.path = Some(p.clone());
+                            });
+                            this.save_to(editor.clone(), p.clone(), cx);
+                            this.session.push_recent(p.clone());
+                            this.watch(p);
+                            cx.notify();
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+                false
+            }
+        }
+    }
+
+    fn save_to(&mut self, editor: Entity<Editor>, path: PathBuf, cx: &mut Context<Self>) {
+        let e = editor.read(cx);
+        if e.doc.is_mapped() {
+            self.show_toast("Large-file view is read-only; nothing to save".into(), cx);
+            return;
+        }
+        let Some(rope) = e.doc.rope().cloned() else { return };
+        let enc = e.doc.encoding;
+        let version = e.doc.version;
+        if let Some(ix) = self.tab_ix_for_editor(&editor) {
+            self.tabs[ix].saved_at = Some(Instant::now());
+        }
+        cx.spawn(async move |this, cx| {
+            let p2 = path.clone();
+            let res = cx
+                .background_spawn(async move {
+                    let bytes = peekmd_core::encoding::encode(&rope.to_string(), enc);
+                    peekmd_core::document::write_atomic(&p2, &bytes)
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                match res {
+                    Ok(()) => {
+                        editor.update(cx, |e, cx| {
+                            e.doc.set_saved_version(version);
+                            cx.notify();
+                        });
+                        if let Some(ix) = this.tab_ix_for_editor(&editor) {
+                            this.tabs[ix].saved_at = Some(Instant::now());
+                            if let Some(id) = this.tabs[ix].recovery_id.take() {
+                                session::remove_recovery(&id);
+                            }
+                        }
+                        this.save_session(cx);
+                    }
+                    Err(e) => this.show_toast(format!("Save failed: {e}"), cx),
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Snapshot of the open tabs for session restore. Dirty buffers get a recovery file.
+    fn session_state(&mut self, blocking: bool, cx: &mut Context<Self>) -> Session {
+        let mut tabs = Vec::new();
+        for t in self.tabs.iter_mut() {
+            let e = t.editor.read(cx);
+            if e.doc.path.is_none() && e.doc.is_empty() {
+                continue;
+            }
+            let mut recovery = None;
+            if e.doc.is_dirty() {
+                if let Some(rope) = e.doc.rope() {
+                    let id = t.recovery_id.get_or_insert_with(session::new_recovery_id).clone();
+                    if blocking || t.recovery_version != e.doc.version {
+                        let text = rope.to_string();
+                        if blocking {
+                            let _ = std::fs::create_dir_all(session::recovery_dir());
+                            let _ = std::fs::write(session::recovery_dir().join(format!("{id}.txt")), text);
+                        } else {
+                            session::write_recovery(id.clone(), text);
+                        }
+                        t.recovery_version = e.doc.version;
+                    }
+                    recovery = Some(id);
+                }
+            }
+            tabs.push(TabState { path: e.doc.path.clone(), recovery, cursor: e.sel.head, top_line: e.top_line });
+        }
+        Session { tabs, active: self.active, recent: self.session.recent.clone() }
+    }
+
+    fn save_session(&mut self, cx: &mut Context<Self>) {
+        let s = self.session_state(false, cx);
+        self.session = s.clone();
+        s.save_async();
+    }
+
+    /// Called when the window is about to close. Returns true to let it close.
+    pub fn prepare_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if self.settings.restore_session {
+            let s = self.session_state(true, cx);
+            s.save_blocking();
+            return true;
+        }
+        let dirty = self.tabs.iter().filter(|t| t.editor.read(cx).doc.is_dirty()).count();
+        if dirty == 0 {
+            let s = self.session_state(true, cx);
+            s.save_blocking();
+            return true;
+        }
+        let rx = window.prompt(
+            PromptLevel::Warning,
+            &format!("{dirty} file(s) have unsaved changes."),
+            Some("Close anyway and discard them?"),
+            &["Discard and close", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(0) = rx.await {
+                this.update_in(cx, |this, window, cx| {
+                    for t in &this.tabs {
+                        t.editor.update(cx, |e, _| e.doc.mark_saved());
+                    }
+                    window.remove_window();
+                })
+                .ok();
+            }
+        })
+        .detach();
+        false
+    }
+
+    // ------------------------------------------------------------ restore
+
+    pub fn restore_session(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let s = self.session.clone();
+        let threshold = self.settings.large_file_mb.max(1) << 20;
+        let active = s.active;
+        cx.spawn_in(window, async move |this, cx| {
+            let tabs = s.tabs.clone();
+            let docs = cx
+                .background_spawn(async move {
+                    let mut out = Vec::new();
+                    for t in tabs {
+                        let recovered = t.recovery.as_deref().and_then(session::read_recovery);
+                        let doc = match (&t.path, recovered) {
+                            (Some(p), rec) => match Document::load(p, threshold) {
+                                Ok(mut d) => {
+                                    if let Some(text) = rec {
+                                        if d.is_editable() && !d.is_mapped() {
+                                            let n = d.len();
+                                            d.edit(0..n, &text, EditKind::Other, Selection::caret(0));
+                                        }
+                                    }
+                                    Some(d)
+                                }
+                                Err(_) => rec.map(|text| {
+                                    let mut d = Document::empty();
+                                    d.edit(0..0, &text, EditKind::Other, Selection::caret(0));
+                                    d
+                                }),
+                            },
+                            (None, Some(text)) => {
+                                let mut d = Document::empty();
+                                d.edit(0..0, &text, EditKind::Other, Selection::caret(0));
+                                Some(d)
+                            }
+                            (None, None) => None,
+                        };
+                        if let Some(d) = doc {
+                            out.push((d, t.recovery.clone(), t.cursor, t.top_line));
+                        }
+                    }
+                    out
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                for (doc, rec, cursor, top) in docs {
+                    let path = doc.path.clone();
+                    let ix = this.add_tab(doc, window, cx);
+                    this.tabs[ix].recovery_id = rec;
+                    this.tabs[ix].editor.update(cx, |e, cx| {
+                        let c = cursor.min(e.doc.len());
+                        e.sel = Selection::caret(c);
+                        e.top_line = top.min(e.doc.line_count().saturating_sub(1));
+                        cx.notify();
+                    });
+                    if let Some(p) = path {
+                        this.watch(p);
+                    }
+                }
+                this.active = active.min(this.tabs.len().saturating_sub(1));
+                this.focus_editor(window, cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ------------------------------------------------------------ events
+
+    fn on_editor_event(&mut self, editor: &Entity<Editor>, ev: &EditorEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.tab_ix_for_editor(editor) else { return };
+        match ev {
+            EditorEvent::Edited => {
+                self.schedule_md(ix, Duration::from_millis(50), cx);
+                cx.notify();
+            }
+            EditorEvent::SelectionChanged => cx.notify(),
+            EditorEvent::Scrolled => {
+                if self.settings.sync_scroll {
+                    if let Some(p) = &self.tabs[ix].preview {
+                        if !p.read(cx).hovered {
+                            let line = editor.read(cx).top_line;
+                            p.update(cx, |p, cx| p.scroll_to_line(line, cx));
+                        }
+                    }
+                }
+            }
+            EditorEvent::WantsEditable(text) => self.make_editable(ix, text.clone(), window, cx),
+            EditorEvent::FollowToggled => cx.notify(),
+        }
+    }
+
+    fn on_preview_event(&mut self, preview: &Entity<Preview>, ev: &PreviewEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(ix) = self.tab_ix_for_preview(preview) else { return };
+        let editor = self.tabs[ix].editor.clone();
+        match ev {
+            PreviewEvent::ScrolledToLine(line) => {
+                if self.settings.sync_scroll && preview.read(cx).hovered {
+                    let line = *line;
+                    editor.update(cx, |e, cx| e.scroll_to_line(line, cx));
+                }
+            }
+            PreviewEvent::ToggleTask(range) => {
+                let range = range.clone();
+                editor.update(cx, |e, cx| {
+                    if range.end > e.doc.len() {
+                        return;
+                    }
+                    let s = e.doc.slice_to_string(range.clone());
+                    if let Some((r, t)) = peekmd_md::toggle_task(&s, &(0..s.len())) {
+                        e.apply_external_edit(range.start + r.start..range.start + r.end, t, cx);
+                    }
+                });
+            }
+            PreviewEvent::OpenLink(url) => self.open_link(ix, url.clone(), window, cx),
+        }
+    }
+
+    fn open_link(&mut self, ix: usize, url: String, window: &mut Window, cx: &mut Context<Self>) {
+        if url.starts_with('#') {
+            if let Some(p) = self.tabs[ix].preview.clone() {
+                let target = p.read(cx).doc.anchor_block(&url);
+                if let Some(b) = target {
+                    let line = p.read(cx).doc.blocks[b].lines.0;
+                    p.update(cx, |p, cx| p.scroll_to_block(b, cx));
+                    self.tabs[ix].editor.update(cx, |e, cx| e.scroll_to_line(line, cx));
+                }
+            }
+            return;
+        }
+        let lower = url.to_ascii_lowercase();
+        if lower.starts_with("http://") || lower.starts_with("https://") || lower.starts_with("mailto:") {
+            cx.open_url(&url);
+            return;
+        }
+        let base = self.tabs[ix].preview.as_ref().and_then(|p| p.read(cx).base_dir.clone());
+        if let Some(p) = crate::preview::resolve_image(&base, &url) {
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if Lang::from_ext(&ext) != Lang::Plain || matches!(ext.as_str(), "txt" | "md" | "markdown" | "log" | "") {
+                self.open_path(p, window, cx);
+            } else {
+                cx.open_url(&p.to_string_lossy());
+            }
+        }
+    }
+
+    fn make_editable(&mut self, ix: usize, text: String, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.tabs[ix].editor.clone();
+        let Some(mf) = editor.read(cx).doc.mapped().cloned() else { return };
+        if mf.len() > peekmd_core::document::MAX_EDITABLE {
+            self.show_toast(format!("Files over {} MB open read-only", peekmd_core::document::MAX_EDITABLE >> 20), cx);
+            return;
+        }
+        if !mf.is_indexed() {
+            self.show_toast("Still indexing; try again in a moment".into(), cx);
+            return;
+        }
+        editor.update(cx, |e, cx| {
+            e.converting = true;
+            e.status = Some("Converting to editable buffer…".into());
+            cx.notify();
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx.background_spawn(async move { Document::mapped_to_rope(&mf) }).await;
+            this.update_in(cx, |this, _window, cx| match res {
+                Ok(rope) => {
+                    editor.update(cx, |e, cx| {
+                        e.doc.replace_storage_with_rope(rope);
+                        e.converting = false;
+                        e.follow = false;
+                        e.status = None;
+                        e.insert(&text, EditKind::Insert, cx);
+                    });
+                    cx.notify();
+                }
+                Err(err) => {
+                    editor.update(cx, |e, _| {
+                        e.converting = false;
+                        e.status = None;
+                    });
+                    this.show_toast(err, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn schedule_md(&mut self, ix: usize, delay: Duration, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get_mut(ix) else { return };
+        let Some(preview) = tab.preview.clone() else { return };
+        let ed = tab.editor.read(cx);
+        let Some(rope) = ed.doc.rope().cloned() else { return };
+        let version = ed.doc.version;
+        tab.md_task = Some(cx.spawn(async move |_this, cx| {
+            if !delay.is_zero() {
+                cx.background_executor().timer(delay).await;
+            }
+            let t = Instant::now();
+            let doc = cx.background_spawn(async move { Arc::new(peekmd_md::parse(&rope.to_string())) }).await;
+            bench::note("markdown_parse_ms", t.elapsed().as_secs_f64() * 1000.0);
+            preview
+                .update(cx, |p, cx| {
+                    if version >= p.version {
+                        p.set_doc(doc, version, cx);
+                    }
+                })
+                .ok();
+        }));
+    }
+
+    fn on_disk_change(&mut self, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        if p.file_name() == settings_path().file_name() && p.parent() == settings_path().parent() {
+            self.reload_settings(window, cx);
+            return;
+        }
+        let Some(ix) = self.tabs.iter().position(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|q| same_path(q, &p))) else {
+            return;
+        };
+        if self.tabs[ix].saved_at.is_some_and(|t| t.elapsed() < Duration::from_millis(1500)) {
+            return; // our own save
+        }
+        let editor = self.tabs[ix].editor.clone();
+        let e = editor.read(cx);
+        if let Some(mf) = e.doc.mapped().cloned() {
+            // large-file view: pick up appended data (tail-follow scrolls to it)
+            let follow = e.follow;
+            cx.spawn(async move |_, cx| {
+                let changed = cx.background_spawn(async move { mf.refresh().unwrap_or(false) }).await;
+                if changed {
+                    editor
+                        .update(cx, |e, cx| {
+                            if follow {
+                                e.scroll_to_end(cx);
+                            }
+                            cx.notify();
+                        })
+                        .ok();
+                }
+            })
+            .detach();
+            return;
+        }
+        if e.doc.is_dirty() {
+            self.show_toast(format!("{} changed on disk. Press F5 to reload.", file_title(&e.doc.path)), cx);
+            return;
+        }
+        self.reload_tab(ix, window, cx);
+    }
+
+    fn reload_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.tabs[ix].editor.clone();
+        let Some(path) = editor.read(cx).doc.path.clone() else { return };
+        let threshold = self.settings.large_file_mb.max(1) << 20;
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx.background_spawn(async move { Document::load(&path, threshold) }).await;
+            this.update_in(cx, |this, _window, cx| match res {
+                Ok(doc) => {
+                    editor.update(cx, |e, cx| e.replace_document(doc, true, cx));
+                    if let Some(ix) = this.tab_ix_for_editor(&editor) {
+                        this.schedule_md(ix, Duration::ZERO, cx);
+                    }
+                }
+                Err(e) => this.show_toast(format!("Reload failed: {e}"), cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // tail-follow polling (ReadDirectoryChanges can lag for files held open by a writer)
+        for t in &self.tabs {
+            let e = t.editor.read(cx);
+            if let Some(mf) = e.doc.mapped().cloned() {
+                if e.follow {
+                    let editor = t.editor.clone();
+                    cx.spawn(async move |_, cx| {
+                        let changed = cx.background_spawn(async move { mf.refresh().unwrap_or(false) }).await;
+                        if changed {
+                            editor.update(cx, |e, cx| e.scroll_to_end(cx)).ok();
+                        }
+                    })
+                    .detach();
+                } else if !mf.is_indexed() {
+                    cx.notify(); // status bar shows index progress
+                }
+            }
+        }
+        // crash-recovery snapshots
+        let every = Duration::from_secs(self.settings.recovery_interval_secs.max(1));
+        if self.last_recovery.elapsed() >= every {
+            self.last_recovery = Instant::now();
+            let changed = self.tabs.iter().any(|t| {
+                let d = &t.editor.read(cx).doc;
+                d.is_dirty() && d.version != t.recovery_version
+            });
+            if changed {
+                self.save_session(cx);
+            }
+            // optional autosave to the file itself
+            if self.settings.autosave_secs > 0 {
+                let ix = self.active;
+                if let Some(t) = self.tabs.get(ix) {
+                    let d = &t.editor.read(cx).doc;
+                    if d.is_dirty() && d.path.is_some() && !d.is_mapped() {
+                        let idle = t.editor.read(cx).input_at.is_none();
+                        if idle {
+                            let ed = t.editor.clone();
+                            let p = d.path.clone().unwrap();
+                            self.save_to(ed, p, cx);
+                        }
+                    }
+                }
+            }
+        }
+        if let Some((_, at)) = &self.toast {
+            if at.elapsed() > Duration::from_secs(4) {
+                self.toast = None;
+                cx.notify();
+            }
+        }
+        let _ = window;
+    }
+
+    // ------------------------------------------------------------ settings & theme
+
+    fn reload_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (s, err) = Settings::load();
+        if let Some(e) = err {
+            self.show_toast(format!("settings.toml: {e}"), cx);
+            return;
+        }
+        if s == self.settings {
+            return;
+        }
+        self.sidebar = s.sidebar;
+        self.view = s.markdown_view;
+        self.settings = s;
+        self.apply_editor_config(cx);
+        self.apply_theme(window, cx);
+        self.show_toast("Settings reloaded".into(), cx);
+    }
+
+    fn apply_editor_config(&mut self, cx: &mut Context<Self>) {
+        let cfg = self.editor_config();
+        let zoom = self.zoom;
+        let zen = self.zen;
+        for t in &self.tabs {
+            let cfg = cfg.clone();
+            t.editor.update(cx, |e, cx| {
+                e.cfg = cfg;
+                cx.notify();
+            });
+            if let Some(p) = &t.preview {
+                p.update(cx, |p, cx| {
+                    p.font_scale = zoom;
+                    p.zen = zen;
+                    let n = p.doc.blocks.len();
+                    p.list.reset(n);
+                    cx.notify();
+                });
+            }
+        }
+        cx.notify();
+    }
+
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let theme = theme_for(self.settings.theme, window.appearance());
+        if theme.mode == self.theme.mode && self.tabs.iter().all(|t| t.editor.read(cx).theme.mode == theme.mode) {
+            return;
+        }
+        self.theme = theme.clone();
+        for t in &self.tabs {
+            let th = theme.clone();
+            t.editor.update(cx, |e, cx| {
+                e.theme = th.clone();
+                cx.notify();
+            });
+            if let Some(p) = &t.preview {
+                p.update(cx, |p, cx| {
+                    p.theme = th;
+                    let n = p.doc.blocks.len();
+                    p.list.reset(n);
+                    cx.notify();
+                });
+            }
+        }
+        for i in [&self.find_input, &self.replace_input, &self.overlay_input] {
+            let th = theme.clone();
+            i.update(cx, |i, cx| {
+                i.theme = th;
+                cx.notify();
+            });
+        }
+        cx.notify();
+    }
+
+    fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
+        let z = (z * 10.0).round() / 10.0;
+        self.zoom = z.clamp(0.5, 3.0);
+        self.apply_editor_config(cx);
+        self.show_toast(format!("Zoom {}%", (self.zoom * 100.0).round()), cx);
+    }
+
+    pub fn show_toast(&mut self, msg: String, cx: &mut Context<Self>) {
+        self.toast = Some((msg.into(), Instant::now()));
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ find / overlays
+
+    fn push_query(&mut self, cx: &mut Context<Self>) {
+        let pattern = self.find_input.read(cx).text().to_string();
+        let q = (!pattern.is_empty()).then(|| Query {
+            pattern,
+            regex: self.find_regex,
+            case_sensitive: self.find_case,
+            whole_word: self.find_word,
+        });
+        if let Some(e) = self.active_editor().cloned() {
+            e.update(cx, |e, cx| e.set_query(q, cx));
+        }
+        cx.notify();
+    }
+
+    fn open_find(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.find_open = true;
+        self.replace_open = replace;
+        // seed with the selection
+        if let Some(e) = self.active_editor() {
+            let e = e.read(cx);
+            let r = e.sel.range();
+            if !r.is_empty() && r.len() < 200 {
+                let s = e.doc.slice_to_string(r);
+                if !s.contains('\n') {
+                    self.find_input.update(cx, |i, cx| i.set_text(&s, cx));
+                }
+            }
+        }
+        let f = self.find_input.read(cx).focus_handle.clone();
+        window.focus(&f);
+        self.push_query(cx);
+    }
+
+    fn on_find_input(&mut self, _: &Entity<LineInput>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Changed => self.push_query(cx),
+            InputEvent::Submit { shift } => {
+                let fwd = !*shift;
+                if let Some(e) = self.active_editor().cloned() {
+                    e.update(cx, |e, cx| e.find_step(fwd, cx));
+                }
+            }
+            InputEvent::Down => {
+                if let Some(e) = self.active_editor().cloned() {
+                    e.update(cx, |e, cx| e.find_step(true, cx));
+                }
+            }
+            InputEvent::Up => {
+                if let Some(e) = self.active_editor().cloned() {
+                    e.update(cx, |e, cx| e.find_step(false, cx));
+                }
+            }
+            InputEvent::Cancel => self.close_overlays(window, cx),
+        }
+    }
+
+    fn on_replace_input(&mut self, _: &Entity<LineInput>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match ev {
+            InputEvent::Submit { shift } => {
+                let r = self.replace_input.read(cx).text().to_string();
+                if let Some(e) = self.active_editor().cloned() {
+                    if *shift {
+                        e.update(cx, |e, cx| e.replace_all(r, cx));
+                    } else {
+                        e.update(cx, |e, cx| e.replace_current(&r, cx));
+                    }
+                }
+            }
+            InputEvent::Cancel => self.close_overlays(window, cx),
+            _ => {}
+        }
+    }
+
+    fn open_overlay(&mut self, o: Overlay, window: &mut Window, cx: &mut Context<Self>) {
+        self.overlay = o;
+        self.palette_sel = 0;
+        let placeholder = match o {
+            Overlay::Palette => "Type a command".to_string(),
+            Overlay::Goto => {
+                let n = self.active_editor().map(|e| e.read(cx).doc.line_count()).unwrap_or(1);
+                format!("Go to line (1 – {n}), or line:column")
+            }
+            Overlay::None => String::new(),
+        };
+        self.overlay_input.update(cx, |i, cx| {
+            i.placeholder = placeholder.into();
+            i.set_text("", cx);
+        });
+        let f = self.overlay_input.read(cx).focus_handle.clone();
+        window.focus(&f);
+        cx.notify();
+    }
+
+    fn palette_matches(&self, cx: &App) -> Vec<(&'static str, &'static str, Box<dyn Action>)> {
+        let q = self.overlay_input.read(cx).text().to_string();
+        palette_commands().into_iter().filter(|(l, _, _)| fuzzy(l, &q)).collect()
+    }
+
+    fn on_overlay_input(&mut self, _: &Entity<LineInput>, ev: &InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+        match (self.overlay, ev) {
+            (_, InputEvent::Cancel) => self.close_overlays(window, cx),
+            (Overlay::Palette, InputEvent::Changed) => {
+                self.palette_sel = 0;
+                cx.notify();
+            }
+            (Overlay::Palette, InputEvent::Up) => {
+                self.palette_sel = self.palette_sel.saturating_sub(1);
+                cx.notify();
+            }
+            (Overlay::Palette, InputEvent::Down) => {
+                let n = self.palette_matches(cx).len();
+                self.palette_sel = (self.palette_sel + 1).min(n.saturating_sub(1));
+                cx.notify();
+            }
+            (Overlay::Palette, InputEvent::Submit { .. }) => {
+                let m = self.palette_matches(cx);
+                if let Some((_, _, a)) = m.into_iter().nth(self.palette_sel) {
+                    self.run_palette(a, window, cx);
+                }
+            }
+            (Overlay::Goto, InputEvent::Submit { .. }) => {
+                let t = self.overlay_input.read(cx).text().trim().to_string();
+                let mut it = t.split([':', ',']);
+                let line = it.next().and_then(|s| s.trim().parse::<usize>().ok());
+                let col = it.next().and_then(|s| s.trim().parse::<usize>().ok());
+                self.close_overlays(window, cx);
+                if let (Some(line), Some(e)) = (line, self.active_editor().cloned()) {
+                    e.update(cx, |e, cx| {
+                        e.goto_line(line, cx);
+                        if let Some(c) = col {
+                            let l = line.saturating_sub(1).min(e.doc.line_count().saturating_sub(1));
+                            let off = e.doc.point_to_offset(l, c.saturating_sub(1));
+                            e.select_range(off, off, true, cx);
+                        }
+                    });
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn run_palette(&mut self, a: Box<dyn Action>, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_overlays(window, cx);
+        window.dispatch_action(a, cx);
+    }
+
+    fn close_overlays(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.overlay != Overlay::None {
+            self.overlay = Overlay::None;
+        } else if self.find_open {
+            self.find_open = false;
+            self.replace_open = false;
+            if let Some(e) = self.active_editor().cloned() {
+                e.update(cx, |e, cx| e.set_query(None, cx));
+            }
+        } else if self.zen {
+            self.zen = false;
+            self.apply_editor_config(cx);
+        }
+        self.focus_editor(window, cx);
+        cx.notify();
+    }
+
+    // ------------------------------------------------------------ actions
+
+    fn is_markdown_tab(&self, cx: &App) -> bool {
+        self.tabs.get(self.active).is_some_and(|t| t.preview.is_some() && t.editor.read(cx).doc.rope().is_some())
+    }
+
+    fn set_view(&mut self, v: PreviewMode, window: &mut Window, cx: &mut Context<Self>) {
+        self.view = v;
+        if v == PreviewMode::Preview {
+            window.focus(&self.focus);
+        } else {
+            self.focus_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match Settings::ensure_file() {
+            Ok(p) => self.open_path(p, window, cx),
+            Err(e) => self.show_toast(format!("Can't create settings file: {e}"), cx),
+        }
+    }
+
+    fn register_open_with(&mut self, cx: &mut Context<Self>) {
+        let msg = match std::env::current_exe().map_err(|e| e.to_string()).and_then(|exe| peekmd_win::register::register(&exe)) {
+            Ok(()) => "Registered: PeekMD now appears in \"Open with\" for text and Markdown files".to_string(),
+            Err(e) => format!("Registration failed: {e}"),
+        };
+        self.show_toast(msg, cx);
+    }
+
+    fn on_action_toggle_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings.theme = if self.theme.mode == ThemeMode::Dark { ThemeSetting::Light } else { ThemeSetting::Dark };
+        self.apply_theme(window, cx);
+        self.settings.save();
+    }
+}
+
+impl Focusable for Workspace {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+// ================================================================ rendering
+
+impl Workspace {
+    fn icon_button(&self, id: impl Into<gpui::ElementId>, name: &'static str, active: bool) -> gpui::Stateful<gpui::Div> {
+        let t = &self.theme;
+        div()
+            .id(id.into())
+            .flex_none()
+            .size(px(30.))
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(active, |d| d.bg(t.sel_item_bg).border_1().border_color(t.sel_item_border))
+            .hover(|s| s.bg(t.chrome_hover))
+            .child(icon(name, if active { t.text } else { t.icon }, 16.))
+    }
+
+    fn render_titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let mut tabs = div().flex().flex_row().items_center().gap(px(6.)).min_w(px(0.)).overflow_hidden();
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let e = tab.editor.read(cx);
+            let active = ix == self.active;
+            let dirty = e.doc.is_dirty();
+            let name = file_title(&e.doc.path);
+            let ico = if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
+            tabs = tabs.child(
+                div()
+                    .id(("tab", ix))
+                    .group("tab")
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .h(px(32.))
+                    .pl(px(10.))
+                    .pr(px(6.))
+                    .max_w(px(220.))
+                    .rounded(px(8.))
+                    .text_size(px(13.))
+                    .when(active, |d| d.bg(t.tab_bg).border_1().border_color(t.tab_border).text_color(t.text))
+                    .when(!active, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
+                    .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)))
+                    .child(icon(ico, t.folder, 15.))
+                    .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(name)))
+                    .child(
+                        div()
+                            .id(("tab-close", ix))
+                            .size(px(20.))
+                            .flex_none()
+                            .rounded(px(5.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .hover(|s| s.bg(t.chrome_hover))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                cx.stop_propagation();
+                                this.close_tab(ix, window, cx)
+                            }))
+                            .child(if dirty && !active {
+                                div().size(px(8.)).rounded_full().bg(t.accent).into_any_element()
+                            } else if dirty {
+                                div().size(px(8.)).rounded_full().bg(t.accent).into_any_element()
+                            } else {
+                                icon("x", t.text_faint, 12.).into_any_element()
+                            }),
+                    ),
+            );
+        }
+        let maxed = window.is_maximized();
+        let ctrl = |id: &'static str, name: &'static str, area: WindowControlArea, close: bool| {
+            div()
+                .id(id)
+                .w(px(46.))
+                .h_full()
+                .flex()
+                .items_center()
+                .justify_center()
+                .window_control_area(area)
+                .hover(move |s| if close { s.bg(t.close_hover) } else { s.bg(t.chrome_hover) })
+                .child(icon(name, t.icon, 14.))
+        };
+        let t = &self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(44.))
+            .flex_none()
+            .pl(px(8.))
+            .gap(px(6.))
+            .child(
+                self.icon_button("sidebar-toggle", "panel-left", false)
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.sidebar = !this.sidebar;
+                        cx.notify();
+                    })),
+            )
+            .child(tabs)
+            .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                this.add_tab(Document::empty(), window, cx);
+                this.focus_editor(window, cx);
+            })))
+            .child(div().id("drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .h_full()
+                    .text_color(t.icon)
+                    .child(ctrl("min", "minimize", WindowControlArea::Min, false))
+                    .child(ctrl("max", if maxed { "restore" } else { "maximize" }, WindowControlArea::Max, false))
+                    .child(ctrl("close", "x", WindowControlArea::Close, true)),
+            )
+    }
+
+    fn render_address(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let path = self.active_editor().and_then(|e| e.read(cx).doc.path.clone());
+        let mut crumbs = div().flex().flex_row().items_center().gap(px(4.)).min_w(px(0.)).overflow_hidden().text_size(px(13.));
+        match &path {
+            Some(p) => {
+                let comps: Vec<String> = p.components().map(|c| c.as_os_str().to_string_lossy().trim_end_matches('\\').to_string()).filter(|s| !s.is_empty()).collect();
+                let skip = comps.len().saturating_sub(5);
+                if skip > 0 {
+                    crumbs = crumbs.child(div().text_color(t.text_faint).child("…")).child(icon("chevron-right", t.text_faint, 12.));
+                }
+                let n = comps.len();
+                for (i, c) in comps.into_iter().enumerate().skip(skip) {
+                    let last = i + 1 == n;
+                    if i == 0 && skip == 0 {
+                        crumbs = crumbs.child(icon("home", t.icon, 14.));
+                    }
+                    crumbs = crumbs.child(div().flex_none().text_color(if last { t.text } else { t.text_muted }).child(SharedString::from(c)));
+                    if !last {
+                        crumbs = crumbs.child(icon("chevron-right", t.text_faint, 12.));
+                    }
+                }
+            }
+            None => crumbs = crumbs.child(icon("file", t.icon, 14.)).child(div().text_color(t.text_muted).child("Untitled — not saved yet")),
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(40.))
+            .flex_none()
+            .px(px(8.))
+            .gap(px(6.))
+            .child(self.icon_button("reveal", "folder-open", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                window.dispatch_action(Box::new(RevealInExplorer), cx);
+                let _ = this;
+            })))
+            .child(self.icon_button("reload", "refresh", false).on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(ReloadFromDisk), cx))))
+            .child(
+                div()
+                    .id("crumbs")
+                    .flex_1()
+                    .min_w(px(0.))
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .bg(t.pill_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .flex()
+                    .items_center()
+                    .on_click(cx.listener(|_, _: &ClickEvent, window, cx| window.dispatch_action(Box::new(CopyPath), cx)))
+                    .child(crumbs),
+            )
+            .child(
+                div()
+                    .id("search-pill")
+                    .w(px(240.))
+                    .flex_none()
+                    .h(px(30.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .bg(t.pill_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(13.))
+                    .text_color(t.text_faint)
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_find(false, window, cx)))
+                    .child(icon("search", t.icon, 14.))
+                    .child(div().flex_1().child("Search in file"))
+                    .child(div().text_size(px(11.)).child("Ctrl+F")),
+            )
+            .child(self.icon_button("palette", "command", self.overlay == Overlay::Palette).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_overlay(Overlay::Palette, window, cx))))
+    }
+
+    fn sidebar_row(&self, id: impl Into<gpui::ElementId>, ico: &'static str, ico_color: Rgba, label: String, selected: bool, indent: f32) -> gpui::Stateful<gpui::Div> {
+        let t = &self.theme;
+        div()
+            .id(id.into())
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .h(px(30.))
+            .pl(px(10. + indent))
+            .pr(px(8.))
+            .rounded(px(8.))
+            .text_size(px(13.))
+            .border_1()
+            .border_color(gpui::transparent_black())
+            .when(selected, |d| d.bg(t.sel_item_bg).border_color(t.sel_item_border).text_color(t.text))
+            .when(!selected, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
+            .child(icon(ico, ico_color, 15.))
+            .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(label)))
+    }
+
+    fn render_sidebar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let header = |s: &'static str| div().px(px(10.)).pt(px(14.)).pb(px(6.)).text_size(px(11.)).text_color(t.text_faint).child(s);
+        let mut col = div().flex().flex_col().gap(px(2.));
+
+        // outline (Markdown TOC)
+        if let Some(tab) = self.tabs.get(self.active) {
+            if let Some(p) = &tab.preview {
+                let doc = p.read(cx).doc.clone();
+                if !doc.toc.is_empty() {
+                    let top = tab.editor.read(cx).top_line;
+                    let cur = doc.toc.iter().rposition(|e| e.line <= top + 1);
+                    col = col.child(header("OUTLINE"));
+                    for (i, entry) in doc.toc.iter().enumerate().take(400) {
+                        let (block, line) = (entry.block, entry.line);
+                        let min_level = doc.toc.iter().map(|e| e.level).min().unwrap_or(1);
+                        col = col.child(
+                            self.sidebar_row(("toc", i), if entry.level <= min_level { "hash" } else { "dot" }, t.folder, entry.title.clone(), cur == Some(i), (entry.level.saturating_sub(min_level)) as f32 * 12.)
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    if let Some(tab) = this.tabs.get(this.active) {
+                                        if let Some(p) = &tab.preview {
+                                            p.update(cx, |p, cx| p.scroll_to_block(block, cx));
+                                        }
+                                        tab.editor.update(cx, |e, cx| e.scroll_to_line(line, cx));
+                                    }
+                                })),
+                        );
+                    }
+                }
+            }
+        }
+        col = col.child(header("OPEN"));
+        for (ix, tab) in self.tabs.iter().enumerate() {
+            let e = tab.editor.read(cx);
+            let ico = if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
+            let mut label = file_title(&e.doc.path);
+            if e.doc.is_dirty() {
+                label.push_str("  •");
+            }
+            col = col.child(self.sidebar_row(("open", ix), ico, t.folder, label, ix == self.active, 0.).on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx))));
+        }
+        if !self.session.recent.is_empty() {
+            col = col.child(header("RECENT"));
+            for (i, p) in self.session.recent.iter().take(8).enumerate() {
+                let path = p.clone();
+                col = col.child(
+                    self.sidebar_row(("recent", i), "clock", t.icon, file_title(&Some(p.clone())), false, 0.)
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.open_path(path.clone(), window, cx))),
+                );
+            }
+        }
+        div()
+            .w(px(232.))
+            .flex_none()
+            .h_full()
+            .flex()
+            .flex_col()
+            .px(px(8.))
+            .pb(px(8.))
+            .child(div().id("sidebar-scroll").flex_1().min_h(px(0.)).overflow_y_scroll().child(col))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(2.))
+                    .pt(px(6.))
+                    .border_t_1()
+                    .border_color(t.divider)
+                    .child(self.sidebar_row("theme", if t.mode == ThemeMode::Dark { "moon" } else { "sun" }, t.icon, if t.mode == ThemeMode::Dark { "Dark theme".into() } else { "Light theme".into() }, false, 0.).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.on_action_toggle_theme(window, cx))))
+                    .child(self.sidebar_row("settings", "settings", t.icon, "Settings".into(), false, 0.).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_settings(window, cx)))),
+            )
+    }
+
+    fn render_toolbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let is_md = self.is_markdown_tab(cx);
+        let (read_only, mapped, follow) = self
+            .active_editor()
+            .map(|e| {
+                let e = e.read(cx);
+                (e.is_read_only(), e.doc.is_mapped(), e.follow)
+            })
+            .unwrap_or((false, false, false));
+        let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(t.divider);
+        let act = |id: &'static str, name: &'static str, on: bool, a: fn() -> Box<dyn Action>| {
+            self.icon_button(id, name, on).on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(a(), cx))
+        };
+        let seg = |id: &'static str, name: &'static str, mode: PreviewMode| {
+            let on = self.view == mode;
+            div()
+                .id(id)
+                .h(px(26.))
+                .px(px(8.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .when(on, |d| d.bg(t.tab_bg))
+                .hover(|s| s.bg(t.chrome_hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.set_view(mode, window, cx)))
+                .child(icon(name, if on { t.text } else { t.icon }, 15.))
+        };
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(42.))
+            .flex_none()
+            .px(px(8.))
+            .gap(px(2.))
+            .border_b_1()
+            .border_color(t.divider)
+            .child(act("tb-new", "file-plus", false, || Box::new(NewTab)))
+            .child(act("tb-open", "folder-open", false, || Box::new(OpenFile)))
+            .child(act("tb-save", "save", false, || Box::new(Save)))
+            .child(sep())
+            .child(act("tb-undo", "undo", false, || Box::new(crate::editor::Undo)))
+            .child(act("tb-redo", "redo", false, || Box::new(crate::editor::Redo)))
+            .child(sep())
+            .child(act("tb-find", "search", self.find_open && !self.replace_open, || Box::new(Find)))
+            .child(act("tb-replace", "replace", self.replace_open, || Box::new(FindReplace)))
+            .child(act("tb-goto", "jump", self.overlay == Overlay::Goto, || Box::new(GotoLine)))
+            .child(sep())
+            .child(act("tb-wrap", "wrap", self.settings.word_wrap, || Box::new(ToggleWrap)))
+            .child(act("tb-lines", "hash", self.settings.line_numbers, || Box::new(ToggleLineNumbers)))
+            .when(mapped, |d| d.child(sep()).child(act("tb-tail", "tail", follow, || Box::new(ToggleTailFollow))))
+            .child(div().flex_1())
+            .when(read_only, |d| {
+                d.child(div().flex().flex_row().items_center().gap(px(6.)).mr(px(8.)).text_size(px(12.)).text_color(t.text_faint).child(icon("lock", t.text_faint, 13.)).child("Read-only view"))
+            })
+            .when(is_md, |d| {
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(2.))
+                        .p(px(2.))
+                        .rounded(px(8.))
+                        .bg(t.pill_bg)
+                        .border_1()
+                        .border_color(t.card_border)
+                        .child(seg("seg-editor", "pen", PreviewMode::Editor))
+                        .child(seg("seg-split", "columns", PreviewMode::Split))
+                        .child(seg("seg-preview", "eye", PreviewMode::Preview)),
+                )
+                .child(act("tb-zen", "zen", self.zen, || Box::new(ToggleZen)))
+            })
+    }
+
+    fn render_findbar(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let (count, err) = self
+            .active_editor()
+            .map(|e| {
+                let f = &e.read(cx).find;
+                let n = f.matches.len();
+                let s = if f.running {
+                    "searching…".to_string()
+                } else if n == 0 {
+                    if self.find_input.read(cx).text().is_empty() { String::new() } else { "no results".into() }
+                } else {
+                    format!("{} of {}{}", f.current.map(|c| c + 1).unwrap_or(0), n, if f.truncated { "+" } else { "" })
+                };
+                (s, f.error.clone())
+            })
+            .unwrap_or_default();
+        let toggle = |id: &'static str, label: &'static str, on: bool, which: u8| {
+            div()
+                .id(id)
+                .h(px(24.))
+                .min_w(px(26.))
+                .px(px(5.))
+                .rounded(px(5.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .text_size(px(12.))
+                .font_family("Cascadia Mono")
+                .text_color(if on { t.text } else { t.text_faint })
+                .when(on, |d| d.bg(t.sel_item_bg).border_1().border_color(t.sel_item_border))
+                .hover(|s| s.bg(t.chrome_hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    match which {
+                        0 => this.find_case = !this.find_case,
+                        1 => this.find_regex = !this.find_regex,
+                        _ => this.find_word = !this.find_word,
+                    }
+                    this.push_query(cx);
+                }))
+                .child(label)
+        };
+        let field = |input: &Entity<LineInput>| {
+            div().w(px(260.)).h(px(28.)).px(px(8.)).rounded(px(7.)).bg(t.pill_bg).border_1().border_color(t.card_border).flex().items_center().child(input.clone())
+        };
+        div()
+            .flex()
+            .flex_col()
+            .flex_none()
+            .px(px(10.))
+            .py(px(6.))
+            .gap(px(6.))
+            .border_b_1()
+            .border_color(t.divider)
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(6.))
+                    .child(icon("search", t.icon, 14.))
+                    .child(field(&self.find_input))
+                    .child(toggle("f-case", "Aa", self.find_case, 0))
+                    .child(toggle("f-word", "ab", self.find_word, 2))
+                    .child(toggle("f-regex", ".*", self.find_regex, 1))
+                    .child(div().min_w(px(90.)).text_size(px(12.)).text_color(if err.is_some() { t.syn.error } else { t.text_muted }).child(SharedString::from(err.unwrap_or(count))))
+                    .child(self.icon_button("f-prev", "chevron-up", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(e) = this.active_editor().cloned() {
+                            e.update(cx, |e, cx| e.find_step(false, cx));
+                        }
+                    })))
+                    .child(self.icon_button("f-next", "chevron-down", false).on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        if let Some(e) = this.active_editor().cloned() {
+                            e.update(cx, |e, cx| e.find_step(true, cx));
+                        }
+                    })))
+                    .child(div().flex_1())
+                    .child(self.icon_button("f-close", "x", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.find_open = false;
+                        this.replace_open = false;
+                        if let Some(e) = this.active_editor().cloned() {
+                            e.update(cx, |e, cx| e.set_query(None, cx));
+                        }
+                        this.focus_editor(window, cx);
+                        cx.notify();
+                    }))),
+            )
+            .when(self.replace_open, |d| {
+                let btn = |id: &'static str, label: &'static str| {
+                    div()
+                        .id(id)
+                        .h(px(28.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .flex()
+                        .items_center()
+                        .text_size(px(12.))
+                        .text_color(t.text)
+                        .bg(t.tab_bg)
+                        .border_1()
+                        .border_color(t.tab_border)
+                        .hover(|s| s.bg(t.chrome_hover))
+                        .child(label)
+                };
+                d.child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .gap(px(6.))
+                        .child(icon("replace", t.icon, 14.))
+                        .child(field(&self.replace_input))
+                        .child(btn("r-one", "Replace").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let r = this.replace_input.read(cx).text().to_string();
+                            if let Some(e) = this.active_editor().cloned() {
+                                e.update(cx, |e, cx| e.replace_current(&r, cx));
+                            }
+                        })))
+                        .child(btn("r-all", "Replace all").on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            let r = this.replace_input.read(cx).text().to_string();
+                            if let Some(e) = this.active_editor().cloned() {
+                                e.update(cx, |e, cx| e.replace_all(r, cx));
+                            }
+                        }))),
+                )
+            })
+    }
+
+    fn render_body(&self, cx: &mut Context<Self>) -> AnyElement {
+        let t = &self.theme;
+        let Some(tab) = self.tabs.get(self.active) else { return div().into_any_element() };
+        let is_md = self.is_markdown_tab(cx);
+        let view = if is_md { self.view } else { PreviewMode::Editor };
+        let ed = div().flex_1().min_w(px(0.)).h_full().child(tab.editor.clone());
+        match (view, &tab.preview) {
+            (PreviewMode::Split, Some(p)) => div()
+                .flex()
+                .flex_row()
+                .flex_1()
+                .min_h(px(0.))
+                .child(ed)
+                .child(div().w(px(1.)).h_full().bg(t.divider))
+                .child(div().flex_1().min_w(px(0.)).h_full().child(p.clone()))
+                .into_any_element(),
+            (PreviewMode::Preview, Some(p)) => div().flex().flex_1().min_h(px(0.)).child(div().size_full().child(p.clone())).into_any_element(),
+            _ => div().flex().flex_1().min_h(px(0.)).child(ed).into_any_element(),
+        }
+    }
+
+    fn render_status(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let mut left = String::new();
+        let mut right: Vec<String> = Vec::new();
+        if let Some(e) = self.active_editor() {
+            let e = e.read(cx);
+            let (l, c) = e.cursor_point();
+            left = format!("Ln {}, Col {}", l + 1, c + 1);
+            let sel = e.sel.range().len();
+            if sel > 0 {
+                left.push_str(&format!("  ·  {sel} selected"));
+            }
+            match e.doc.mapped() {
+                Some(mf) if !mf.is_indexed() => left.push_str(&format!("  ·  indexing lines {:.0}%", mf.index_progress() * 100.0)),
+                _ => left.push_str(&format!("  ·  {} lines", e.doc.line_count())),
+            }
+            if let Some(s) = &e.status {
+                left.push_str(&format!("  ·  {s}"));
+            }
+            if e.doc.is_mapped() {
+                let mb = e.doc.len() as f64 / 1048576.0;
+                right.push(if mb >= 1024.0 { format!("{:.2} GB mapped", mb / 1024.0) } else { format!("{mb:.0} MB mapped") });
+                if e.follow {
+                    right.push("following".into());
+                }
+            }
+            if self.zoom != 1.0 {
+                right.push(format!("{}%", (self.zoom * 100.0).round()));
+            }
+            right.push(e.doc.encoding.label().to_string());
+            right.push(e.doc.line_ending.label().to_string());
+            right.push(e.lang.name().to_string());
+        }
+        if let Some(ms) = self.opened_ms {
+            right.push(format!("opened in {} ms", ms.round()));
+        }
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .h(px(28.))
+            .flex_none()
+            .px(px(14.))
+            .text_size(px(12.))
+            .text_color(t.text_muted)
+            .child(div().flex_1().whitespace_nowrap().overflow_hidden().child(SharedString::from(left)))
+            .child(div().whitespace_nowrap().child(SharedString::from(right.join("   ·   "))))
+    }
+
+    fn render_overlay(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        if self.overlay == Overlay::None {
+            return None;
+        }
+        let t = &self.theme;
+        let mut card = div()
+            .id("overlay")
+            .occlude()
+            .w(px(560.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.tab_border)
+            .shadow_lg()
+            .p(px(8.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .h(px(36.))
+                    .px(px(10.))
+                    .rounded(px(8.))
+                    .bg(t.pill_bg)
+                    .border_1()
+                    .border_color(t.card_border)
+                    .flex()
+                    .flex_row()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(if self.overlay == Overlay::Goto { "jump" } else { "command" }, t.icon, 15.))
+                    .child(div().flex_1().child(self.overlay_input.clone())),
+            );
+        if self.overlay == Overlay::Palette {
+            let items = self.palette_matches(cx);
+            let sel = self.palette_sel.min(items.len().saturating_sub(1));
+            let start = sel.saturating_sub(11);
+            for (i, (label, keys, _)) in items.into_iter().enumerate().skip(start).take(12) {
+                card = card.child(
+                    div()
+                        .id(("cmd", i))
+                        .h(px(32.))
+                        .px(px(10.))
+                        .rounded(px(7.))
+                        .flex()
+                        .flex_row()
+                        .items_center()
+                        .text_size(px(13.))
+                        .border_1()
+                        .border_color(gpui::transparent_black())
+                        .when(i == sel, |d| d.bg(t.sel_item_bg).border_color(t.sel_item_border).text_color(t.text))
+                        .when(i != sel, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            if let Some((_, _, a)) = this.palette_matches(cx).into_iter().nth(i) {
+                                this.run_palette(a, window, cx);
+                            }
+                        }))
+                        .child(div().flex_1().child(label))
+                        .child(div().text_size(px(11.)).text_color(t.text_faint).child(keys)),
+                );
+            }
+        }
+        Some(div().absolute().top(px(56.)).left_0().right_0().flex().justify_center().child(card).into_any_element())
+    }
+}
+
+impl Render for Workspace {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = self.theme.clone();
+        let zen = self.zen;
+        if let Some(e) = self.active_editor() {
+            let d = &e.read(cx).doc;
+            let title = format!("{}{} — PeekMD", if d.is_dirty() { "• " } else { "" }, file_title(&d.path));
+            if title != self.last_title {
+                window.set_window_title(&title);
+                self.last_title = title;
+            }
+        }
+        let mut root = div()
+            .id("workspace")
+            .key_context("Workspace")
+            .track_focus(&self.focus)
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(t.window_bg)
+            .text_color(t.text)
+            .font_family(SharedString::from(self.settings.ui_font_family.clone()))
+            .on_action(cx.listener(|this, _: &NewTab, window, cx| {
+                this.add_tab(Document::empty(), window, cx);
+                this.focus_editor(window, cx);
+            }))
+            .on_action(cx.listener(|_, _: &OpenFile, window, cx| {
+                let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
+                cx.spawn_in(window, async move |this, cx| {
+                    if let Ok(Ok(Some(paths))) = rx.await {
+                        this.update_in(cx, |this, window, cx| {
+                            for p in paths {
+                                this.open_path(p, window, cx);
+                            }
+                        })
+                        .ok();
+                    }
+                })
+                .detach();
+            }))
+            .on_action(cx.listener(|this, _: &Save, window, cx| {
+                this.save_active(false, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SaveAs, window, cx| {
+                this.save_active(true, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &CloseTab, window, cx| this.close_tab(this.active, window, cx)))
+            .on_action(cx.listener(|this, _: &NextTab, window, cx| {
+                let n = this.tabs.len();
+                this.activate((this.active + 1) % n, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &PrevTab, window, cx| {
+                let n = this.tabs.len();
+                this.activate((this.active + n - 1) % n, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &Find, window, cx| this.open_find(false, window, cx)))
+            .on_action(cx.listener(|this, _: &FindReplace, window, cx| this.open_find(true, window, cx)))
+            .on_action(cx.listener(|this, _: &FindNext, _, cx| {
+                if let Some(e) = this.active_editor().cloned() {
+                    e.update(cx, |e, cx| e.find_step(true, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FindPrev, _, cx| {
+                if let Some(e) = this.active_editor().cloned() {
+                    e.update(cx, |e, cx| e.find_step(false, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &GotoLine, window, cx| this.open_overlay(Overlay::Goto, window, cx)))
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_overlay(Overlay::Palette, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| {
+                this.settings.word_wrap = !this.settings.word_wrap;
+                this.apply_editor_config(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleLineNumbers, _, cx| {
+                this.settings.line_numbers = !this.settings.line_numbers;
+                this.apply_editor_config(cx);
+            }))
+            .on_action(cx.listener(|this, _: &CycleView, window, cx| {
+                let v = match this.view {
+                    PreviewMode::Editor => PreviewMode::Split,
+                    PreviewMode::Split => PreviewMode::Preview,
+                    PreviewMode::Preview => PreviewMode::Editor,
+                };
+                this.set_view(v, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &ShowEditor, window, cx| this.set_view(PreviewMode::Editor, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowSplit, window, cx| this.set_view(PreviewMode::Split, window, cx)))
+            .on_action(cx.listener(|this, _: &ShowPreview, window, cx| this.set_view(PreviewMode::Preview, window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleZen, _, cx| {
+                this.zen = !this.zen;
+                this.apply_editor_config(cx);
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
+                this.sidebar = !this.sidebar;
+                cx.notify();
+            }))
+            .on_action(cx.listener(|this, _: &ToggleSyncScroll, _, cx| {
+                this.settings.sync_scroll = !this.settings.sync_scroll;
+                let s = if this.settings.sync_scroll { "on" } else { "off" };
+                this.show_toast(format!("Synced scrolling {s}"), cx);
+            }))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom + 0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.set_zoom(this.zoom - 0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(1.0, cx)))
+            .on_action(cx.listener(|this, _: &ReloadFromDisk, window, cx| {
+                let ix = this.active;
+                if this.tabs.get(ix).is_some() {
+                    this.reload_tab(ix, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenSettings, window, cx| this.open_settings(window, cx)))
+            .on_action(cx.listener(|this, _: &ToggleTheme, window, cx| this.on_action_toggle_theme(window, cx)))
+            .on_action(cx.listener(|this, _: &RevealInExplorer, _, cx| {
+                if let Some(p) = this.active_editor().and_then(|e| e.read(cx).doc.path.clone()) {
+                    cx.reveal_path(&p);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CopyPath, _, cx| {
+                if let Some(p) = this.active_editor().and_then(|e| e.read(cx).doc.path.clone()) {
+                    cx.write_to_clipboard(gpui::ClipboardItem::new_string(p.to_string_lossy().into_owned()));
+                    this.show_toast("Path copied".into(), cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ToggleTailFollow, _, cx| {
+                if let Some(e) = this.active_editor().cloned() {
+                    e.update(cx, |e, cx| e.toggle_follow(cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &RegisterOpenWith, _, cx| this.register_open_with(cx)))
+            .on_action(cx.listener(|this, _: &NewWindow, _, cx| {
+                let settings = this.settings.clone();
+                cx.defer(move |cx| crate::open_window(Vec::new(), settings, Session::default(), false, cx));
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| {
+                if this.prepare_close(window, cx) {
+                    cx.quit();
+                }
+            }))
+            .on_action(cx.listener(|this, _: &CloseOverlay, window, cx| this.close_overlays(window, cx)))
+            .on_scroll_wheel(cx.listener(|this, ev: &ScrollWheelEvent, _, cx| {
+                if ev.modifiers.control {
+                    let dy = ev.delta.pixel_delta(px(16.)).y;
+                    if dy > px(0.) {
+                        this.set_zoom(this.zoom + 0.1, cx);
+                    } else if dy < px(0.) {
+                        this.set_zoom(this.zoom - 0.1, cx);
+                    }
+                }
+            }))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                for p in paths.paths() {
+                    this.open_path(p.clone(), window, cx);
+                }
+            }))
+            .drag_over::<ExternalPaths>(move |s, _, _, _| s.bg(t.tab_bg));
+
+        let t = &self.theme;
+        if !zen {
+            root = root.child(self.render_titlebar(window, cx)).child(self.render_address(cx));
+        }
+        let mut card = div()
+            .flex_1()
+            .min_w(px(0.))
+            .flex()
+            .flex_col()
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.card_border)
+            .rounded(px(10.))
+            .overflow_hidden();
+        if !zen {
+            card = card.child(self.render_toolbar(cx));
+        }
+        if self.find_open {
+            card = card.child(self.render_findbar(cx));
+        }
+        card = card.child(self.render_body(cx));
+        let main = div()
+            .flex()
+            .flex_row()
+            .flex_1()
+            .min_h(px(0.))
+            .when(!zen, |d| d.pr(px(8.)))
+            .when(self.sidebar && !zen, |d| d.child(self.render_sidebar(cx)))
+            .when(!self.sidebar && !zen, |d| d.pl(px(8.)))
+            .child(card);
+        root = root.child(main);
+        if !zen {
+            root = root.child(self.render_status(cx));
+        } else {
+            root = root.child(div().h(px(8.)).flex_none());
+        }
+        if let Some(o) = self.render_overlay(cx) {
+            root = root.child(o);
+        }
+        if let Some((msg, _)) = &self.toast {
+            root = root.child(
+                div().absolute().bottom(px(40.)).left_0().right_0().flex().justify_center().child(
+                    div()
+                        .px(px(14.))
+                        .py(px(8.))
+                        .rounded(px(8.))
+                        .bg(t.tab_bg)
+                        .border_1()
+                        .border_color(t.tab_border)
+                        .shadow_md()
+                        .text_size(px(13.))
+                        .text_color(t.text)
+                        .child(msg.clone()),
+                ),
+            );
+        }
+        root
+    }
+}

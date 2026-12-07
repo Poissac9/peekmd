@@ -1,0 +1,12 @@
+[package]
+name = "peekmd-md"
+description = "PeekMD markdown model: pulldown-cmark events → flat renderer-agnostic blocks. UI-free."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+pulldown-cmark.workspace = true
+memchr.workspace = true

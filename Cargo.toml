@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
-members = ["crates/peekmd-core", "tools/peekbench"]
+members = ["crates/peekmd-core", "crates/peekmd-md", "crates/peekmd-win",
+    "crates/peekmd-app", "tools/peekbench"]
 exclude = ["vendor/gpui", "spike"]
 
 [workspace.package]
@@ -21,12 +22,12 @@ encoding_rs = "0.8"
 chardetng = "1"
 regex = { version = "1", default-features = false, features = ["std", "perf", "unicode-case", "unicode-perl"] }
 parking_lot = "0.12"
-crossbeam-channel = "0.5"
 pulldown-cmark = { version = "0.13", default-features = false }
 smallvec = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 toml = { version = "0.9", default-features = false, features = ["parse", "serde", "display"] }
+futures = { version = "0.3", default-features = false, features = ["std", "async-await"] }
 notify = { version = "8", default-features = false }
 mimalloc = { version = "0.1", default-features = false }
 windows = { version = "0.61", features = [
@@ -37,6 +38,9 @@ windows = { version = "0.61", features = [
     "Win32_System_Threading",
     "Win32_System_IO",
     "Win32_System_ProcessStatus",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_SystemInformation",
+    "Win32_System_Console",
     "Win32_UI_Shell",
     "Win32_UI_WindowsAndMessaging",
     "Win32_UI_Input_KeyboardAndMouse",

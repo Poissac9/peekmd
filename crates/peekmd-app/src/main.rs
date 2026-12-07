@@ -1,0 +1,297 @@
+//! PeekMD — a fast Markdown / text viewer and editor for Windows.
+//!
+//! Startup order (everything that can overlap does):
+//!   1. parse args; if another PeekMD is running, hand the files to it over a named pipe and
+//!      exit (warm path: no GPU or font initialisation at all);
+//!   2. start loading the requested files on a worker thread;
+//!   3. initialise GPUI (D3D11 device + DirectWrite, patched to run in parallel);
+//!   4. build the window with whatever the worker has produced, paint;
+//!   5. after the first frame: file watcher, timers, session restore.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(feature = "mimalloc")]
+#[global_allocator]
+static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+mod bench;
+mod editor;
+mod icons;
+mod input;
+mod preview;
+mod session;
+mod settings;
+mod theme;
+mod workspace;
+
+use futures::StreamExt;
+use gpui::{
+    App, AppContext, Application, Bounds, TitlebarOptions, WindowBounds, WindowOptions, point, px, size,
+};
+use peekmd_core::document::Document;
+use session::Session;
+use settings::Settings;
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+use workspace::Workspace;
+
+const USAGE: &str = "PeekMD — fast Markdown/text viewer and editor
+
+USAGE: peekmd [FILES...] [OPTIONS]
+
+OPTIONS:
+  --new-instance         don't hand files to an already running PeekMD
+  --register             add PeekMD to Explorer's \"Open with\" (current user, no admin)
+  --unregister           remove that registration
+  --bench-startup        print startup timing + memory as JSON once the first frame is shown, then exit
+  --bench-typing N       inject N keystrokes with SendInput and report keystroke→frame latency
+  --bench-out PATH       write bench JSON to PATH instead of stdout
+  --bench-forward PATH   (warm path) forward FILES to the running instance and have it write
+                         process-start→frame time to PATH
+  -h, --help             this text
+";
+
+struct Args {
+    files: Vec<PathBuf>,
+    new_instance: bool,
+    bench: bench::BenchConfig,
+    forward_probe: Option<PathBuf>,
+}
+
+fn parse_args() -> Result<Args, String> {
+    let mut a = Args { files: Vec::new(), new_instance: false, bench: Default::default(), forward_probe: None };
+    let mut it = std::env::args().skip(1);
+    while let Some(s) = it.next() {
+        match s.as_str() {
+            "-h" | "--help" | "/?" => return Err(USAGE.to_string()),
+            "--new-instance" => a.new_instance = true,
+            "--bench-startup" => a.bench.startup = true,
+            "--bench-typing" => a.bench.typing = it.next().and_then(|n| n.parse().ok()).ok_or("--bench-typing needs a number")?,
+            "--bench-out" => a.bench.out = Some(it.next().ok_or("--bench-out needs a path")?.into()),
+            "--bench-forward" => a.forward_probe = Some(it.next().ok_or("--bench-forward needs a path")?.into()),
+            "--register" => {
+                let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+                return Err(match peekmd_win::register::register(&exe) {
+                    Ok(()) => "Registered PeekMD under \"Open with\" for the current user.".into(),
+                    Err(e) => format!("register failed: {e}"),
+                });
+            }
+            "--unregister" => {
+                return Err(match peekmd_win::register::unregister() {
+                    Ok(()) => "Unregistered.".into(),
+                    Err(e) => format!("unregister failed: {e}"),
+                });
+            }
+            f if f.starts_with("--") => return Err(format!("unknown option {f}\n\n{USAGE}")),
+            f => {
+                let p = PathBuf::from(f);
+                a.files.push(std::path::absolute(&p).unwrap_or(p));
+            }
+        }
+    }
+    Ok(a)
+}
+
+fn main() {
+    bench::mark_main();
+    let args = match parse_args() {
+        Ok(a) => a,
+        Err(msg) => {
+            peekmd_win::sys::attach_parent_console();
+            println!("{msg}");
+            return;
+        }
+    };
+    let (settings, _err) = Settings::load();
+    let bench_mode = args.bench.startup || args.bench.typing > 0;
+
+    // Warm path: an instance is already running → forward and exit.
+    if settings.single_instance && !args.new_instance && !bench_mode || args.forward_probe.is_some() {
+        let mut fwd: Vec<String> = args.files.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+        if let Some(out) = &args.forward_probe {
+            fwd.push(format!("--bench-t0={}", peekmd_win::sys::process_creation_filetime()));
+            fwd.push(format!("--bench-warm-out={}", out.display()));
+        }
+        if peekmd_win::instance::forward(&fwd) {
+            return;
+        }
+    }
+    let server = if settings.single_instance && !bench_mode { peekmd_win::instance::claim() } else { None };
+    bench::init(args.bench.clone());
+
+    // Load files while the GPU and fonts initialise.
+    let threshold = settings.large_file_mb.max(1) << 20;
+    let (tx, rx) = std::sync::mpsc::channel::<(PathBuf, std::io::Result<Document>, f64)>();
+    {
+        let files = args.files.clone();
+        std::thread::Builder::new()
+            .name("prefetch".into())
+            .spawn(move || {
+                for f in files {
+                    let t = Instant::now();
+                    let r = Document::load(&f, threshold);
+                    let ms = t.elapsed().as_secs_f64() * 1000.0;
+                    if tx.send((f, r, ms)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+    }
+
+    let files = args.files.clone();
+    let app = Application::new().with_assets(icons::Assets);
+    bench::note("gpui_init_done_ms_since_main", bench::since_main());
+    app.run(move |cx: &mut App| {
+        editor::bind_keys(cx);
+        input::bind_keys(cx);
+        workspace::bind_keys(cx);
+
+        let mut docs = Vec::new();
+        let mut late = Vec::new();
+        let mut errors = Vec::new();
+        for f in &files {
+            match rx.recv_timeout(Duration::from_millis(250)) {
+                Ok((_, Ok(d), ms)) => {
+                    bench::note("document_load_ms", ms);
+                    docs.push(d);
+                }
+                Ok((p, Err(e), _)) => errors.push(format!("Can't open {}: {e}", p.display())),
+                Err(_) => late.push(f.clone()),
+            }
+        }
+        let session = Session::load();
+        let restore = files.is_empty() && settings.restore_session && !bench_mode;
+        let stay = settings.stay_resident;
+        open_window_with(docs, late, errors, settings.clone(), session, restore, cx);
+
+        cx.on_window_closed(move |cx| {
+            if cx.windows().is_empty() && !stay {
+                cx.quit();
+            }
+        })
+        .detach();
+
+        if let Some(server) = server {
+            let (ftx, mut frx) = futures::channel::mpsc::unbounded();
+            server.serve(move |f| {
+                let _ = ftx.unbounded_send(f);
+            });
+            let settings = settings.clone();
+            cx.spawn(async move |cx| {
+                while let Some(f) = frx.next().await {
+                    let settings = settings.clone();
+                    cx.update(|cx| handle_forward(f, settings, cx)).ok();
+                }
+            })
+            .detach();
+        }
+        cx.activate(true);
+    });
+}
+
+fn handle_forward(f: peekmd_win::instance::Forwarded, settings: Settings, cx: &mut App) {
+    let mut probe: Option<(u64, PathBuf)> = None;
+    let mut t0 = None;
+    let mut out = None;
+    for a in &f.args {
+        if let Some(v) = a.strip_prefix("--bench-t0=") {
+            t0 = v.parse::<u64>().ok();
+        } else if let Some(v) = a.strip_prefix("--bench-warm-out=") {
+            out = Some(PathBuf::from(v));
+        }
+    }
+    if let (Some(t), Some(o)) = (t0, out) {
+        probe = Some((t, o));
+    }
+    let paths = f.paths();
+    let target = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>());
+    match target {
+        Some(handle) => {
+            handle
+                .update(cx, |ws, window, cx| {
+                    ws.warm_probe = probe;
+                    if paths.is_empty() {
+                        ws.add_tab(Document::empty(), window, cx);
+                    }
+                    for p in paths {
+                        ws.open_path(p, window, cx);
+                    }
+                    window.activate_window();
+                })
+                .ok();
+        }
+        None => {
+            let session = Session::load();
+            open_window_with(Vec::new(), paths, Vec::new(), settings, session, false, cx);
+        }
+    }
+}
+
+pub fn open_window(docs: Vec<Document>, settings: Settings, session: Session, restore: bool, cx: &mut App) {
+    open_window_with(docs, Vec::new(), Vec::new(), settings, session, restore, cx);
+}
+
+fn open_window_with(
+    docs: Vec<Document>,
+    late: Vec<PathBuf>,
+    errors: Vec<String>,
+    settings: Settings,
+    session: Session,
+    restore: bool,
+    cx: &mut App,
+) {
+    let n = cx.windows().len() as f32;
+    let mut bounds = Bounds::centered(None, size(px(1280.), px(820.)), cx);
+    bounds.origin = bounds.origin + point(px(28. * n), px(28. * n));
+    let opts = WindowOptions {
+        titlebar: Some(TitlebarOptions { title: Some("PeekMD".into()), appears_transparent: true, traffic_light_position: None }),
+        window_bounds: Some(WindowBounds::Windowed(bounds)),
+        window_min_size: Some(size(px(520.), px(340.))),
+        app_id: Some("PeekMD".into()),
+        ..Default::default()
+    };
+    let res = cx.open_window(opts, move |window, cx| {
+        let ws = cx.new(|cx| Workspace::new(docs, settings, session, window, cx));
+        let weak = ws.downgrade();
+        window.on_window_should_close(cx, move |window, cx| weak.update(cx, |ws, cx| ws.prepare_close(window, cx)).unwrap_or(true));
+        let ws2 = ws.clone();
+        window.on_next_frame(move |window, cx| {
+            if bench::first_paint() {
+                cx.quit();
+                return;
+            }
+            if bench::config().typing > 0 {
+                let (tx, rx) = futures::channel::oneshot::channel::<()>();
+                bench::start_typing(move || {
+                    let _ = tx.send(());
+                });
+                cx.spawn(async move |cx| {
+                    let _ = rx.await;
+                    cx.update(|cx| cx.quit()).ok();
+                })
+                .detach();
+            }
+            let opened = peekmd_win::sys::ms_since_process_start();
+            ws2.update(cx, |ws, cx| {
+                if ws.tabs.iter().any(|t| t.editor.read(cx).doc.path.is_some()) {
+                    ws.set_opened_ms(opened, cx);
+                }
+                ws.start_background(window, cx);
+                if restore && ws.settings.restore_session {
+                    ws.restore_session(window, cx);
+                }
+                for p in late {
+                    ws.open_path(p, window, cx);
+                }
+                for e in errors {
+                    ws.show_toast(e, cx);
+                }
+            });
+        });
+        ws
+    });
+    if let Err(e) = res {
+        eprintln!("failed to open window: {e}");
+    }
+}

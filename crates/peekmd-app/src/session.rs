@@ -1,0 +1,82 @@
+//! Session restore and crash recovery.
+//!
+//! * `%LOCALAPPDATA%\PeekMD\session.json` lists open tabs (path, cursor, scroll) and recent files.
+//! * Unsaved buffers are snapshotted to `recovery\<id>.txt` every few seconds (off the UI
+//!   thread). Closing the window never loses work: the next launch restores those buffers as
+//!   unsaved tabs, like Windows 11 Notepad does.
+
+use crate::settings::state_dir;
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct TabState {
+    pub path: Option<PathBuf>,
+    /// recovery snapshot id (file name in the recovery folder), if the tab had unsaved changes
+    pub recovery: Option<String>,
+    pub cursor: usize,
+    pub top_line: usize,
+}
+
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+pub struct Session {
+    pub tabs: Vec<TabState>,
+    pub active: usize,
+    pub recent: Vec<PathBuf>,
+}
+
+pub fn session_path() -> PathBuf {
+    state_dir().join("session.json")
+}
+
+pub fn recovery_dir() -> PathBuf {
+    state_dir().join("recovery")
+}
+
+impl Session {
+    pub fn load() -> Session {
+        std::fs::read(session_path()).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+
+    /// Write on a background thread.
+    pub fn save_async(&self) {
+        let s = self.clone();
+        std::thread::spawn(move || s.save_blocking());
+    }
+
+    pub fn save_blocking(&self) {
+        let _ = std::fs::create_dir_all(state_dir());
+        if let Ok(b) = serde_json::to_vec_pretty(self) {
+            let _ = peekmd_core::document::write_atomic(&session_path(), &b);
+        }
+    }
+
+    pub fn push_recent(&mut self, p: PathBuf) {
+        self.recent.retain(|r| r != &p);
+        self.recent.insert(0, p);
+        self.recent.truncate(12);
+    }
+}
+
+pub fn new_recovery_id() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+    format!("{:x}-{:x}", t.as_millis(), std::process::id())
+}
+
+pub fn write_recovery(id: String, text: String) {
+    std::thread::spawn(move || {
+        let _ = std::fs::create_dir_all(recovery_dir());
+        let _ = peekmd_core::document::write_atomic(&recovery_dir().join(format!("{id}.txt")), text.as_bytes());
+    });
+}
+
+pub fn read_recovery(id: &str) -> Option<String> {
+    std::fs::read_to_string(recovery_dir().join(format!("{id}.txt"))).ok()
+}
+
+pub fn remove_recovery(id: &str) {
+    let p = recovery_dir().join(format!("{id}.txt"));
+    std::thread::spawn(move || {
+        let _ = std::fs::remove_file(p);
+    });
+}

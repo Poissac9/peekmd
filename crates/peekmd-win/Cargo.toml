@@ -1,0 +1,12 @@
+[package]
+name = "peekmd-win"
+description = "PeekMD Windows integration: single instance, file associations, process counters."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+windows-registry.workspace = true

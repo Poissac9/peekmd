@@ -120,6 +120,11 @@ impl Document {
     pub fn mark_saved(&mut self) {
         self.saved_version = self.version;
     }
+    /// Mark the document saved as of `version` (used when the save ran on a worker while the
+    /// user kept typing: the document stays dirty if it changed since).
+    pub fn set_saved_version(&mut self, version: u64) {
+        self.saved_version = version;
+    }
     pub fn len(&self) -> usize {
         match &self.storage {
             Storage::Rope(r) => r.len_bytes(),

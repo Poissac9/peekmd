@@ -1,0 +1,162 @@
+//! Built-in measurement hooks (`--bench-startup`, `--bench-typing N`).
+//!
+//! Everything here is off unless a bench flag is passed; the only cost in normal runs is one
+//! atomic load per painted keystroke.
+//!
+//! * startup: the first frame that contains the document fires `first_paint`, which records
+//!   milliseconds since the OS created the process (so loader time before `main` is included)
+//!   plus memory counters, writes JSON and quits.
+//! * typing: after the first paint a thread injects N characters with `SendInput` (real OS
+//!   keyboard input, 60 ms apart). For each one we record (a) SendInput call → frame presented
+//!   and (b) WM_CHAR handled by the editor → frame presented.
+
+use std::path::PathBuf;
+use std::sync::{Mutex, OnceLock};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+#[derive(Clone, Debug, Default)]
+pub struct BenchConfig {
+    pub startup: bool,
+    pub typing: usize,
+    pub out: Option<PathBuf>,
+}
+
+static CONFIG: OnceLock<BenchConfig> = OnceLock::new();
+static ACTIVE: AtomicBool = AtomicBool::new(false);
+static KEY_SENT: Mutex<Option<Instant>> = Mutex::new(None);
+static SAMPLES: Mutex<Vec<(f64, Option<f64>)>> = Mutex::new(Vec::new());
+static MAIN_AT: OnceLock<(Instant, f64)> = OnceLock::new();
+static EXTRA: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+
+pub fn init(cfg: BenchConfig) {
+    ACTIVE.store(cfg.startup || cfg.typing > 0, Ordering::Relaxed);
+    let _ = CONFIG.set(cfg);
+}
+
+pub fn config() -> &'static BenchConfig {
+    CONFIG.get_or_init(BenchConfig::default)
+}
+
+pub fn active() -> bool {
+    ACTIVE.load(Ordering::Relaxed)
+}
+
+/// Call first thing in `main`.
+pub fn mark_main() {
+    let _ = MAIN_AT.set((Instant::now(), peekmd_win::sys::ms_since_process_start()));
+}
+
+/// Milliseconds since `main` started.
+pub fn since_main() -> f64 {
+    MAIN_AT.get().map(|(t, _)| t.elapsed().as_secs_f64() * 1000.0).unwrap_or(0.0)
+}
+
+pub fn note(key: &str, ms: f64) {
+    if active() {
+        // keep the first value of each key; repeated keys also get a running max
+        let mut v = EXTRA.lock().unwrap();
+        if v.iter().any(|(k, _)| k == key) {
+            let mk = format!("{key}_max");
+            match v.iter_mut().find(|(k, _)| *k == mk) {
+                Some(e) => e.1 = e.1.max(ms),
+                None => v.push((mk, ms)),
+            }
+        } else {
+            v.push((key.to_string(), ms));
+        }
+    }
+}
+
+/// Called by the editor after painting a frame that followed a keystroke.
+pub fn record_keystroke(handler_to_present: Duration) {
+    if config().typing == 0 {
+        return;
+    }
+    let sent = KEY_SENT.lock().unwrap().take();
+    SAMPLES
+        .lock()
+        .unwrap()
+        .push((handler_to_present.as_secs_f64() * 1000.0, sent.map(|s| s.elapsed().as_secs_f64() * 1000.0)));
+}
+
+fn write_json(mut fields: Vec<(String, String)>) {
+    let m = peekmd_win::sys::memory();
+    fields.push(("working_set_mb".into(), format!("{:.1}", m.working_set as f64 / 1048576.0)));
+    fields.push(("peak_working_set_mb".into(), format!("{:.1}", m.peak_working_set as f64 / 1048576.0)));
+    fields.push(("private_mb".into(), format!("{:.1}", m.private_bytes as f64 / 1048576.0)));
+    if let Some((_, pre)) = MAIN_AT.get() {
+        fields.push(("process_start_to_main_ms".into(), format!("{pre:.2}")));
+    }
+    for (k, v) in EXTRA.lock().unwrap().iter() {
+        fields.push((k.clone(), format!("{v:.2}")));
+    }
+    let body = fields.iter().map(|(k, v)| format!("  \"{k}\": {v}")).collect::<Vec<_>>().join(",\n");
+    let json = format!("{{\n{body}\n}}\n");
+    match &config().out {
+        Some(p) => {
+            let _ = std::fs::write(p, json);
+        }
+        None => {
+            peekmd_win::sys::attach_parent_console();
+            print!("{json}");
+        }
+    }
+}
+
+/// First frame with the document painted. Returns true if the app should quit now.
+pub fn first_paint() -> bool {
+    let cfg = config();
+    if !cfg.startup {
+        return false;
+    }
+    let ms = peekmd_win::sys::ms_since_process_start();
+    write_json(vec![
+        ("first_paint_ms_since_process_start".into(), format!("{ms:.2}")),
+        ("first_paint_ms_since_main".into(), format!("{:.2}", since_main())),
+    ]);
+    cfg.typing == 0
+}
+
+/// Start the typing benchmark thread; `done` is called (on that thread) when finished.
+pub fn start_typing(done: impl FnOnce() + Send + 'static) {
+    let n = config().typing;
+    if n == 0 {
+        return;
+    }
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(600));
+        let chars: Vec<u16> = "the quick brown fox jumps over the lazy dog ".encode_utf16().collect();
+        for i in 0..n {
+            *KEY_SENT.lock().unwrap() = Some(Instant::now());
+            peekmd_win::sys::send_unicode_char(chars[i % chars.len()]);
+            std::thread::sleep(Duration::from_millis(60));
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        let samples = SAMPLES.lock().unwrap().clone();
+        let mut a: Vec<f64> = samples.iter().map(|s| s.0).collect();
+        let mut b: Vec<f64> = samples.iter().filter_map(|s| s.1).collect();
+        let stats = |v: &mut Vec<f64>| -> String {
+            if v.is_empty() {
+                return "null".into();
+            }
+            v.sort_by(|x, y| x.partial_cmp(y).unwrap());
+            let p = |q: f64| v[((v.len() - 1) as f64 * q).round() as usize];
+            let mean = v.iter().sum::<f64>() / v.len() as f64;
+            format!(
+                "{{\"n\": {}, \"mean\": {:.2}, \"p50\": {:.2}, \"p95\": {:.2}, \"max\": {:.2}}}",
+                v.len(),
+                mean,
+                p(0.5),
+                p(0.95),
+                v[v.len() - 1]
+            )
+        };
+        write_json(vec![
+            ("keys_sent".into(), n.to_string()),
+            ("sendinput_to_present_ms".into(), stats(&mut b)),
+            ("handler_to_present_ms".into(), stats(&mut a)),
+        ]);
+        done();
+    });
+}

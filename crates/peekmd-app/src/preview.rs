@@ -1,0 +1,503 @@
+//! Native Markdown preview: `peekmd_md` blocks rendered as GPUI elements inside a virtualized
+//! `list()`, so only blocks on screen are laid out. No HTML, no webview.
+
+use crate::icons::icon_path;
+use crate::theme::Theme;
+use gpui::{
+    AnyElement, Context, ElementId, EventEmitter, FontStyle, FontWeight, InteractiveText, ListAlignment,
+    ListOffset, ListState, ObjectFit, SharedString, StrikethroughStyle, StyledText, TextRun, UnderlineStyle, Window,
+    div, font, img, list, prelude::*, px, svg,
+};
+use peekmd_core::highlight::{self, Lang, Spans};
+use peekmd_md::{Align, Block, BlockKind, Callout, Inline, ListMarker, MdDoc, Style};
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+#[derive(Clone, Debug)]
+pub enum PreviewEvent {
+    /// The user scrolled the preview: first visible block's first source line.
+    ScrolledToLine(usize),
+    ToggleTask(Range<usize>),
+    OpenLink(String),
+}
+
+pub struct Preview {
+    pub doc: Arc<MdDoc>,
+    pub list: ListState,
+    pub version: u64,
+    pub base_dir: Option<PathBuf>,
+    pub theme: Theme,
+    pub ui_font: SharedString,
+    pub code_font: SharedString,
+    pub zen: bool,
+    pub font_scale: f32,
+    /// set while we scroll programmatically, so the scroll handler doesn't echo it back
+    pub suppress_echo: bool,
+    pub hovered: bool,
+}
+
+impl EventEmitter<PreviewEvent> for Preview {}
+
+impl Preview {
+    pub fn new(theme: Theme, ui_font: SharedString, code_font: SharedString, cx: &mut Context<Self>) -> Self {
+        let list = ListState::new(0, ListAlignment::Top, px(600.));
+        let weak = cx.weak_entity();
+        list.set_scroll_handler(move |ev, _window, cx| {
+            let start = ev.visible_range.start;
+            weak.update(cx, |p, cx| {
+                if p.suppress_echo {
+                    p.suppress_echo = false;
+                    return;
+                }
+                if let Some(b) = p.doc.blocks.get(start) {
+                    cx.emit(PreviewEvent::ScrolledToLine(b.lines.0));
+                }
+            })
+            .ok();
+        });
+        Preview {
+            doc: Arc::new(MdDoc::default()),
+            list,
+            version: 0,
+            base_dir: None,
+            theme,
+            ui_font,
+            code_font,
+            zen: false,
+            font_scale: 1.0,
+            suppress_echo: false,
+            hovered: false,
+        }
+    }
+
+    pub fn set_doc(&mut self, doc: Arc<MdDoc>, version: u64, cx: &mut Context<Self>) {
+        let old = self.list.logical_scroll_top();
+        let old_len = self.doc.blocks.len();
+        let new_len = doc.blocks.len();
+        self.doc = doc;
+        self.version = version;
+        // Re-measure everything but keep the scroll position.
+        if old_len == new_len {
+            self.list.splice(0..old_len, new_len);
+        } else {
+            self.list.reset(new_len);
+        }
+        self.suppress_echo = true;
+        self.list.scroll_to(ListOffset { item_ix: old.item_ix.min(new_len.saturating_sub(1)), offset_in_item: old.offset_in_item });
+        cx.notify();
+    }
+
+    pub fn scroll_to_line(&mut self, line: usize, cx: &mut Context<Self>) {
+        if self.doc.blocks.is_empty() {
+            return;
+        }
+        let ix = self.doc.block_for_line(line);
+        let cur = self.list.logical_scroll_top();
+        if cur.item_ix == ix {
+            return;
+        }
+        self.suppress_echo = true;
+        self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+        cx.notify();
+    }
+
+    pub fn scroll_to_block(&mut self, ix: usize, cx: &mut Context<Self>) {
+        self.suppress_echo = true;
+        self.list.scroll_to(ListOffset { item_ix: ix, offset_in_item: px(0.) });
+        cx.notify();
+    }
+
+}
+
+pub fn resolve_image(base_dir: &Option<PathBuf>, url: &str) -> Option<PathBuf> {
+    if url.starts_with("http://") || url.starts_with("https://") || url.starts_with("data:") {
+        return None; // PeekMD is fully offline: remote images are not fetched
+    }
+    let u = url.split(['?', '#']).next().unwrap_or(url);
+    let u = u.strip_prefix("file:///").unwrap_or(u);
+    let p = PathBuf::from(percent_decode(u));
+    Some(if p.is_absolute() { p } else { base_dir.clone().unwrap_or_default().join(p) })
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+struct Ctx {
+    theme: Theme,
+    ui_font: SharedString,
+    code_font: SharedString,
+    scale: f32,
+}
+
+impl Ctx {
+    fn runs(&self, inl: &Inline, size_bold: bool) -> (SharedString, Vec<TextRun>, Vec<(Range<usize>, usize)>) {
+        let mut runs = Vec::with_capacity(inl.spans.len() + 1);
+        let mut links = Vec::new();
+        let base = font(self.ui_font.clone());
+        let mut pos = 0;
+        for s in &inl.spans {
+            if s.range.start > pos {
+                runs.push(TextRun { len: s.range.start - pos, font: base.clone(), color: self.theme.md_text.into(), background_color: None, underline: None, strikethrough: None });
+            }
+            let mut f = if s.style.has(Style::CODE) || s.style.has(Style::MATH) { font(self.code_font.clone()) } else { base.clone() };
+            if s.style.has(Style::BOLD) || size_bold {
+                f.weight = FontWeight::BOLD;
+            }
+            if s.style.has(Style::ITALIC) {
+                f.style = FontStyle::Italic;
+            }
+            let is_link = s.style.has(Style::LINK);
+            let color = if is_link {
+                self.theme.md_link
+            } else if s.style.has(Style::MATH) {
+                self.theme.syn.number
+            } else if s.style.has(Style::SUP) {
+                self.theme.md_link
+            } else {
+                self.theme.md_text
+            };
+            runs.push(TextRun {
+                len: s.range.len(),
+                font: f,
+                color: color.into(),
+                background_color: if s.style.has(Style::CODE) { Some(self.theme.md_code_inline_bg.into()) } else { None },
+                underline: if is_link { Some(UnderlineStyle { color: None, thickness: px(1.), wavy: false }) } else { None },
+                strikethrough: if s.style.has(Style::STRIKE) { Some(StrikethroughStyle { color: None, thickness: px(1.) }) } else { None },
+            });
+            if let (true, Some(l)) = (is_link, s.link) {
+                links.push((s.range.clone(), l));
+            }
+            pos = s.range.end;
+        }
+        if pos < inl.text.len() {
+            runs.push(TextRun { len: inl.text.len() - pos, font: base, color: self.theme.md_text.into(), background_color: None, underline: None, strikethrough: None });
+        }
+        (SharedString::from(inl.text.clone()), runs, links)
+    }
+
+    fn inline(&self, id: ElementId, inl: &Inline, bold: bool, entity: &gpui::WeakEntity<Preview>) -> AnyElement {
+        let (text, mut runs, links) = self.runs(inl, bold);
+        if runs.is_empty() {
+            runs.push(TextRun { len: text.len(), font: font(self.ui_font.clone()), color: self.theme.md_text.into(), background_color: None, underline: None, strikethrough: None });
+        }
+        let styled = StyledText::new(text).with_runs(runs);
+        if links.is_empty() {
+            return styled.into_any_element();
+        }
+        let ranges: Vec<Range<usize>> = links.iter().map(|(r, _)| r.clone()).collect();
+        let urls: Vec<String> = links.iter().map(|(_, l)| inl.links.get(*l).cloned().unwrap_or_default()).collect();
+        let entity = entity.clone();
+        InteractiveText::new(id, styled)
+            .on_click(ranges, move |ix, _window, cx| {
+                if let Some(u) = urls.get(ix) {
+                    let u = u.clone();
+                    entity.update(cx, |_, cx| cx.emit(PreviewEvent::OpenLink(u))).ok();
+                }
+            })
+            .into_any_element()
+    }
+
+    fn code_block(&self, lang: &str, text: &str) -> AnyElement {
+        let lang_id = Lang::from_fence(lang);
+        let mut runs = Vec::new();
+        let base = font(self.code_font.clone());
+        let mut spans = Spans::new();
+        let mut st = 0u8;
+        let mut display = String::with_capacity(text.len());
+        let lines: Vec<&str> = text.split('\n').collect();
+        for (i, raw) in lines.iter().enumerate() {
+            let line = raw.trim_end_matches('\r').replace('\t', "    ");
+            let mut pos = 0;
+            if lang_id != Lang::Plain {
+                st = highlight::highlight_line(lang_id, &line, st, &mut spans);
+                for &(a, b, t) in spans.iter() {
+                    let (a, b) = (a as usize, b as usize);
+                    if a < pos || b > line.len() {
+                        continue;
+                    }
+                    if a > pos {
+                        runs.push(TextRun { len: a - pos, font: base.clone(), color: self.theme.text.into(), background_color: None, underline: None, strikethrough: None });
+                    }
+                    runs.push(TextRun { len: b - a, font: base.clone(), color: self.theme.tok_color(t).unwrap_or(self.theme.text.into()), background_color: None, underline: None, strikethrough: None });
+                    pos = b;
+                }
+            }
+            let tail = line.len() - pos + if i + 1 < lines.len() { 1 } else { 0 };
+            if tail > 0 {
+                runs.push(TextRun { len: tail, font: base.clone(), color: self.theme.text.into(), background_color: None, underline: None, strikethrough: None });
+            }
+            display.push_str(&line);
+            if i + 1 < lines.len() {
+                display.push('\n');
+            }
+        }
+        div()
+            .w_full()
+            .rounded(px(8.))
+            .bg(self.theme.md_code_bg)
+            .border_1()
+            .border_color(self.theme.card_border)
+            .px(px(14.))
+            .py(px(10.))
+            .text_size(px(13. * self.scale))
+            .line_height(px(20. * self.scale))
+            .overflow_hidden()
+            .when(!lang.is_empty(), |d| {
+                d.child(div().text_size(px(11. * self.scale)).text_color(self.theme.text_faint).pb(px(4.)).child(SharedString::from(lang.to_string())))
+            })
+            .child(StyledText::new(SharedString::from(display)).with_runs(runs))
+            .into_any_element()
+    }
+}
+
+impl Render for Preview {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let doc = self.doc.clone();
+        let ctx = Arc::new(Ctx { theme: self.theme.clone(), ui_font: self.ui_font.clone(), code_font: self.code_font.clone(), scale: self.font_scale });
+        let weak = cx.weak_entity();
+        let base_dir = self.base_dir.clone();
+        let zen = self.zen;
+        let theme = self.theme.clone();
+        let resolver = move |url: &str| resolve_image(&base_dir, url);
+        div()
+            .id("preview")
+            .size_full()
+            .bg(theme.editor_bg)
+            .text_color(theme.md_text)
+            .font_family(self.ui_font.clone())
+            .on_hover(cx.listener(|p, h: &bool, _, _| p.hovered = *h))
+            .child(
+                list(self.list.clone(), move |ix, _window, _cx| {
+                    let Some(block) = doc.blocks.get(ix) else { return div().into_any_element() };
+                    let first_in_callout = block.callout.is_some()
+                        && (ix == 0 || doc.blocks.get(ix - 1).is_none_or(|p| p.callout != block.callout || p.quote < block.quote));
+                    render_block(ix, block, &ctx, &weak, &resolver, zen, first_in_callout)
+                })
+                .size_full(),
+            )
+    }
+}
+
+fn render_block(
+    ix: usize,
+    block: &Block,
+    ctx: &Ctx,
+    weak: &gpui::WeakEntity<Preview>,
+    resolve: &dyn Fn(&str) -> Option<PathBuf>,
+    zen: bool,
+    first_in_callout: bool,
+) -> AnyElement {
+    let t = &ctx.theme;
+    let s = ctx.scale;
+    let indent = px(22. * block.depth.saturating_sub(1) as f32);
+    let id = ElementId::Integer(ix as u64);
+    let body: AnyElement = match &block.kind {
+        BlockKind::Heading { level, text, .. } => {
+            let size = match level {
+                1 => 28.,
+                2 => 22.,
+                3 => 18.,
+                4 => 16.,
+                _ => 14.5,
+            } * s;
+            div()
+                .w_full()
+                .pt(px(if *level <= 2 { 18. } else { 12. } * s))
+                .pb(px(if *level <= 2 { 8. } else { 4. } * s))
+                .when(*level <= 2, |d| d.border_b_1().border_color(t.md_rule))
+                .text_size(px(size))
+                .line_height(px(size * 1.3))
+                .text_color(t.md_heading)
+                .font_weight(FontWeight::BOLD)
+                .child(ctx.inline(id, text, true, weak))
+                .into_any_element()
+        }
+        BlockKind::Paragraph(inl) => div().w_full().py(px(5. * s)).child(ctx.inline(id, inl, false, weak)).into_any_element(),
+        BlockKind::ListItem { marker, text } => {
+            let marker_el: AnyElement = match marker {
+                ListMarker::Bullet => div()
+                    .w(px(18.))
+                    .flex_none()
+                    .text_color(t.text_muted)
+                    .child(if block.depth <= 1 { "•" } else if block.depth == 2 { "◦" } else { "▪" })
+                    .into_any_element(),
+                ListMarker::Ordered(n) => div().min_w(px(22.)).flex_none().text_color(t.text_muted).child(SharedString::from(format!("{n}."))).into_any_element(),
+                ListMarker::Task { checked, src } => {
+                    let src = src.clone();
+                    let w = weak.clone();
+                    div()
+                        .id(ElementId::NamedInteger("task".into(), ix as u64))
+                        .w(px(22.))
+                        .flex_none()
+                        .pt(px(3. * s))
+                        .cursor_pointer()
+                        .on_click(move |_, _, cx| {
+                            let r = src.clone();
+                            w.update(cx, |_, cx| cx.emit(PreviewEvent::ToggleTask(r))).ok();
+                        })
+                        .child(
+                            svg()
+                                .path(icon_path(if *checked { "check-square" } else { "square" }))
+                                .size(px(15. * s))
+                                .text_color(if *checked { t.accent } else { t.text_muted }),
+                        )
+                        .into_any_element()
+                }
+            };
+            let done = matches!(marker, ListMarker::Task { checked: true, .. });
+            div()
+                .w_full()
+                .flex()
+                .flex_row()
+                .pl(indent + px(6.))
+                .py(px(2. * s))
+                .child(marker_el)
+                .child(div().flex_1().when(done, |d| d.text_color(t.text_muted)).child(ctx.inline(id, text, false, weak)))
+                .into_any_element()
+        }
+        BlockKind::Code { lang, text } => div().w_full().py(px(6. * s)).pl(indent).child(ctx.code_block(lang, text)).into_any_element(),
+        BlockKind::Table { aligns, header, rows } => {
+            let cols = header.len().max(1);
+            let cell = |inl: &Inline, col: usize, head: bool, key: u64| {
+                let a = aligns.get(col).copied().unwrap_or(Align::None);
+                div()
+                    .flex_1()
+                    .min_w(px(40.))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .border_r_1()
+                    .border_color(t.md_table_border)
+                    .when(a == Align::Center, |d| d.flex().justify_center())
+                    .when(a == Align::Right, |d| d.flex().justify_end())
+                    .when(head, |d| d.font_weight(FontWeight::BOLD))
+                    .child(ctx.inline(ElementId::NamedInteger("cell".into(), key), inl, head, weak))
+            };
+            let mut table = div().w_full().flex().flex_col().border_1().border_color(t.md_table_border).rounded(px(6.)).overflow_hidden();
+            let mut hr = div().flex().flex_row().w_full().bg(t.md_table_head_bg).border_b_1().border_color(t.md_table_border);
+            for (c, h) in header.iter().enumerate() {
+                hr = hr.child(cell(h, c, true, (ix as u64) << 20 | c as u64));
+            }
+            table = table.child(hr);
+            for (r, row) in rows.iter().enumerate() {
+                let mut rr = div().flex().flex_row().w_full().when(r + 1 < rows.len(), |d| d.border_b_1().border_color(t.md_table_border));
+                for c in 0..cols {
+                    let empty = Inline::default();
+                    let inl = row.get(c).unwrap_or(&empty);
+                    rr = rr.child(cell(inl, c, false, (ix as u64) << 20 | ((r as u64 + 1) << 8) | c as u64));
+                }
+                table = table.child(rr);
+            }
+            div().w_full().py(px(8. * s)).pl(indent).child(table).into_any_element()
+        }
+        BlockKind::Rule => div().w_full().py(px(12. * s)).child(div().h(px(1.)).w_full().bg(t.md_rule)).into_any_element(),
+        BlockKind::Image { url, alt } => match resolve(url) {
+            Some(path) if path.exists() => div()
+                .w_full()
+                .py(px(6.))
+                .pl(indent)
+                .child(img(path).max_w_full().max_h(px(520.)).object_fit(ObjectFit::ScaleDown).rounded(px(6.)))
+                .into_any_element(),
+            _ => div()
+                .w_full()
+                .py(px(4.))
+                .pl(indent)
+                .child(
+                    div()
+                        .flex()
+                        .flex_row()
+                        .gap(px(6.))
+                        .items_center()
+                        .px(px(10.))
+                        .py(px(6.))
+                        .rounded(px(6.))
+                        .border_1()
+                        .border_color(t.card_border)
+                        .text_color(t.text_muted)
+                        .text_size(px(12.5 * s))
+                        .child(svg().path(icon_path("image")).size(px(14.)).text_color(t.text_muted))
+                        .child(SharedString::from(if alt.is_empty() { url.clone() } else { format!("{alt}  ·  {url}") })),
+                )
+                .into_any_element(),
+        },
+        BlockKind::Html(h) | BlockKind::FrontMatter(h) => div()
+            .w_full()
+            .py(px(4.))
+            .pl(indent)
+            .child(
+                div()
+                    .rounded(px(6.))
+                    .bg(t.md_code_inline_bg)
+                    .px(px(10.))
+                    .py(px(6.))
+                    .text_size(px(12. * s))
+                    .font_family(ctx.code_font.clone())
+                    .text_color(t.text_muted)
+                    .child(SharedString::from(h.clone())),
+            )
+            .into_any_element(),
+        BlockKind::FootnoteDef { label, text } => div()
+            .w_full()
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .py(px(2.))
+            .text_size(px(12.5 * s))
+            .text_color(t.text_muted)
+            .child(SharedString::from(format!("[{label}]")))
+            .child(div().flex_1().child(ctx.inline(id, text, false, weak)))
+            .into_any_element(),
+    };
+    // block quotes / callouts: a bar per nesting level
+    let mut el = body;
+    if block.quote > 0 {
+        let (bar, title) = match &block.callout {
+            Some(Callout::Note) => (t.syn.info, Some("Note")),
+            Some(Callout::Tip) => (t.syn.added, Some("Tip")),
+            Some(Callout::Important) => (t.syn.marker, Some("Important")),
+            Some(Callout::Warning) => (t.syn.warn, Some("Warning")),
+            Some(Callout::Caution) => (t.syn.error, Some("Caution")),
+            None => (t.md_quote_bar, None),
+        };
+        if let (true, Some(title)) = (first_in_callout, title) {
+            el = div()
+                .w_full()
+                .flex()
+                .flex_col()
+                .gap(px(2.))
+                .child(div().text_color(bar).font_weight(FontWeight::SEMIBOLD).child(title))
+                .child(el)
+                .into_any_element();
+        }
+        for _ in 0..block.quote {
+            el = div().w_full().flex().flex_row().child(div().w(px(3.)).flex_none().bg(bar).rounded(px(2.))).child(div().flex_1().pl(px(12.)).text_color(t.text_muted).child(el)).into_any_element();
+        }
+    }
+    let max_w = if zen { px(720.) } else { px(980.) };
+    div()
+        .w_full()
+        .flex()
+        .justify_center()
+        .px(px(if zen { 32. } else { 28. }))
+        .text_size(px(15. * s))
+        .line_height(px(24. * s))
+        .when(ix == 0, |d| d.pt(px(14.)))
+        .child(div().w_full().max_w(max_w).child(el))
+        .into_any_element()
+}
+

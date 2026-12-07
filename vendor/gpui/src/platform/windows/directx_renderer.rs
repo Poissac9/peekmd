@@ -544,6 +544,9 @@ impl DirectXRenderer {
             sprites,
         )?;
         let texture_view = self.atlas.get_texture_view(texture_id);
+        if texture_view[0].is_none() {
+            return Ok(());
+        }
         self.pipelines.mono_sprites.draw_with_texture(
             &self.devices.device_context,
             &texture_view,
@@ -568,6 +571,9 @@ impl DirectXRenderer {
             sprites,
         )?;
         let texture_view = self.atlas.get_texture_view(texture_id);
+        if texture_view[0].is_none() {
+            return Ok(());
+        }
         self.pipelines.poly_sprites.draw_with_texture(
             &self.devices.device_context,
             &texture_view,

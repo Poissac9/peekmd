@@ -117,6 +117,10 @@ pub struct Tab {
     pub editor: Entity<Editor>,
     pub preview: Option<Entity<Preview>>,
     md_task: Option<Task<()>>,
+    /// a parse is running on the background pool; edits meanwhile set `md_dirty` instead of
+    /// starting another one (dropping a Task doesn't stop work that already started)
+    md_running: bool,
+    md_dirty: bool,
     pub recovery_id: Option<String>,
     recovery_version: u64,
     saved_at: Option<Instant>,
@@ -353,6 +357,8 @@ impl Workspace {
             editor,
             preview,
             md_task: None,
+            md_running: false,
+            md_dirty: false,
             recovery_id: None,
             recovery_version: 0,
             saved_at: None,
@@ -843,23 +849,51 @@ impl Workspace {
     fn schedule_md(&mut self, ix: usize, delay: Duration, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get_mut(ix) else { return };
         let Some(preview) = tab.preview.clone() else { return };
-        let ed = tab.editor.read(cx);
-        let Some(rope) = ed.doc.rope().cloned() else { return };
-        let version = ed.doc.version;
-        tab.md_task = Some(cx.spawn(async move |_this, cx| {
+        if tab.md_running {
+            tab.md_dirty = true;
+            return;
+        }
+        tab.md_task = Some(cx.spawn(async move |this, cx| {
             if !delay.is_zero() {
                 cx.background_executor().timer(delay).await;
             }
+            // snapshot the rope only once the debounce has elapsed
+            let Ok(Some((rope, version, prev))) = this.update(cx, |ws, cx| {
+                let tab = ws.tabs.iter_mut().find(|t| t.preview.as_ref() == Some(&preview))?;
+                let ed = tab.editor.read(cx);
+                let r = (ed.doc.rope().cloned()?, ed.doc.version, preview.read(cx).doc.clone());
+                tab.md_running = true;
+                tab.md_dirty = false;
+                Some(r)
+            }) else {
+                return;
+            };
             let t = Instant::now();
-            let doc = cx.background_spawn(async move { Arc::new(peekmd_md::parse(&rope.to_string())) }).await;
+            let (doc, diff) = cx
+                .background_spawn(async move {
+                    let doc = Arc::new(peekmd_md::parse(&rope.to_string()));
+                    drop(rope);
+                    let d = peekmd_md::changed_blocks(&prev.blocks, &doc.blocks);
+                    (doc, (prev, d))
+                })
+                .await;
             bench::note("markdown_parse_ms", t.elapsed().as_secs_f64() * 1000.0);
             preview
                 .update(cx, |p, cx| {
                     if version >= p.version {
-                        p.set_doc(doc, version, cx);
+                        p.set_doc(doc, version, Some(diff), cx);
                     }
                 })
                 .ok();
+            this.update(cx, |ws, cx| {
+                let Some(ix) = ws.tabs.iter().position(|t| t.preview.as_ref() == Some(&preview)) else { return };
+                let tab = &mut ws.tabs[ix];
+                tab.md_running = false;
+                if std::mem::take(&mut tab.md_dirty) {
+                    ws.schedule_md(ix, Duration::from_millis(30), cx);
+                }
+            })
+            .ok();
         }));
     }
 
@@ -910,7 +944,15 @@ impl Workspace {
             let res = cx.background_spawn(async move { Document::load(&path, threshold) }).await;
             this.update_in(cx, |this, _window, cx| match res {
                 Ok(doc) => {
-                    editor.update(cx, |e, cx| e.replace_document(doc, true, cx));
+                    editor.update(cx, |e, cx| {
+                        let follow = e.follow;
+                        e.replace_document(doc, true, cx);
+                        if follow {
+                            let end = e.doc.len();
+                            e.select_range(end, end, false, cx);
+                            e.scroll_to_end(cx);
+                        }
+                    });
                     if let Some(ix) = this.tab_ix_for_editor(&editor) {
                         this.schedule_md(ix, Duration::ZERO, cx);
                     }
@@ -1500,11 +1542,14 @@ impl Workspace {
                 let doc = p.read(cx).doc.clone();
                 if !doc.toc.is_empty() {
                     let top = tab.editor.read(cx).top_line;
-                    let cur = doc.toc.iter().rposition(|e| e.line <= top + 1);
+                    // toc is sorted by line: binary search, and show a 400-row window around the
+                    // current heading so huge documents stay cheap to render
+                    let cur = doc.toc.partition_point(|e| e.line <= top + 1).checked_sub(1);
+                    let min_level = doc.min_toc_level();
+                    let start = cur.unwrap_or(0).saturating_sub(100);
                     col = col.child(header("OUTLINE"));
-                    for (i, entry) in doc.toc.iter().enumerate().take(400) {
+                    for (i, entry) in doc.toc.iter().enumerate().skip(start).take(400) {
                         let (block, line) = (entry.block, entry.line);
-                        let min_level = doc.toc.iter().map(|e| e.level).min().unwrap_or(1);
                         col = col.child(
                             self.sidebar_row(("toc", i), if entry.level <= min_level { "hash" } else { "dot" }, t.folder, entry.title.clone(), cur == Some(i), (entry.level.saturating_sub(min_level)) as f32 * 12.)
                                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1569,7 +1614,7 @@ impl Workspace {
             .active_editor()
             .map(|e| {
                 let e = e.read(cx);
-                (e.is_read_only(), e.doc.is_mapped(), e.follow)
+                (e.is_read_only(), e.doc.is_mapped() || e.lang == Lang::Log, e.follow)
             })
             .unwrap_or((false, false, false));
         let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(t.divider);

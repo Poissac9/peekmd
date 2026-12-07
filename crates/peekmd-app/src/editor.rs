@@ -584,7 +584,11 @@ impl Editor {
     pub fn goto_line(&mut self, line1: usize, cx: &mut Context<Self>) {
         let line = line1.saturating_sub(1).min(self.doc.line_count().saturating_sub(1));
         let off = self.doc.line_start(line);
-        self.select_range(off, off, true, cx);
+        // put the target a third of the way down the viewport
+        self.top_line = line.saturating_sub(self.rows_visible() / 3);
+        self.top_offset = px(0.);
+        self.select_range(off, off, false, cx);
+        cx.emit(EditorEvent::Scrolled);
     }
 
     pub fn scroll_to_line(&mut self, line: usize, cx: &mut Context<Self>) {

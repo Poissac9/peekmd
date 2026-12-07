@@ -48,9 +48,14 @@ impl DirectXAtlas {
         &self,
         id: AtlasTextureId,
     ) -> [Option<ID3D11ShaderResourceView>; 1] {
+        // PeekMD patch: after a device swap/loss the atlas is rebuilt, but a scene recorded
+        // before it may still reference old texture ids. Return no view (the batch is skipped
+        // for that one frame) instead of panicking.
         let lock = self.0.lock();
-        let tex = lock.texture(id);
-        tex.view.clone()
+        match lock.texture_opt(id) {
+            Some(tex) => tex.view.clone(),
+            None => [None],
+        }
     }
 
     pub(crate) fn handle_device_lost(
@@ -231,6 +236,14 @@ impl DirectXAtlasState {
             texture_list.textures.push(Some(atlas_texture));
             texture_list.textures.last_mut().unwrap().as_mut()
         }
+    }
+
+    fn texture_opt(&self, id: AtlasTextureId) -> Option<&DirectXAtlasTexture> {
+        let textures = match id.kind {
+            crate::AtlasTextureKind::Monochrome => &self.monochrome_textures,
+            crate::AtlasTextureKind::Polychrome => &self.polychrome_textures,
+        };
+        textures.textures.get(id.index as usize)?.as_ref()
     }
 
     fn texture(&self, id: AtlasTextureId) -> &DirectXAtlasTexture {

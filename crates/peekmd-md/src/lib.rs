@@ -155,6 +155,11 @@ impl MdDoc {
         }
     }
 
+    /// Shallowest heading level present (1 if the document has no headings).
+    pub fn min_toc_level(&self) -> u8 {
+        self.toc.iter().map(|e| e.level).min().unwrap_or(1)
+    }
+
     pub fn anchor_block(&self, anchor: &str) -> Option<usize> {
         let a = anchor.trim_start_matches('#');
         self.toc.iter().find(|t| t.anchor == a).map(|t| t.block)
@@ -233,6 +238,8 @@ struct Builder<'s> {
     quote: u8,
     callouts: Vec<Option<Callout>>,
     anchors: std::collections::HashSet<String>,
+    /// next suffix to try per base anchor, so de-duplication stays O(1) per heading
+    anchor_next: std::collections::HashMap<String, usize>,
 }
 
 impl<'s> Builder<'s> {
@@ -249,11 +256,12 @@ impl<'s> Builder<'s> {
             let mut a = anchor.clone();
             // de-duplicate anchors like GitHub: foo, foo-1, foo-2
             let base = a.clone();
-            let mut n = 1;
+            let mut n = self.anchor_next.get(&base).copied().unwrap_or(1);
             while !self.anchors.insert(a.clone()) {
                 a = format!("{base}-{n}");
                 n += 1;
             }
+            self.anchor_next.insert(base, n);
             self.out.toc.push(TocEntry {
                 level: *level,
                 title: text.text.clone(),
@@ -686,6 +694,7 @@ pub fn parse(src: &str) -> MdDoc {
         quote: 0,
         callouts: vec![],
         anchors: Default::default(),
+        anchor_next: Default::default(),
     };
     for (ev, range) in Parser::new_ext(src, options()).into_offset_iter() {
         b.event(ev, range);
@@ -708,5 +717,135 @@ pub fn toggle_task(src: &str, marker: &Range<usize>) -> Option<(Range<usize>, &'
     }
 }
 
+/// Equal as far as rendering is concerned: ignores heading anchors (an edit to one heading
+/// can renumber every later duplicate) and task-marker source offsets (they shift with edits).
+fn same_layout(a: &BlockKind, b: &BlockKind) -> bool {
+    match (a, b) {
+        (BlockKind::Heading { level: l1, text: t1, .. }, BlockKind::Heading { level: l2, text: t2, .. }) => l1 == l2 && t1 == t2,
+        (BlockKind::ListItem { marker: m1, text: t1 }, BlockKind::ListItem { marker: m2, text: t2 }) => {
+            t1 == t2
+                && match (m1, m2) {
+                    (ListMarker::Task { checked: c1, .. }, ListMarker::Task { checked: c2, .. }) => c1 == c2,
+                    _ => m1 == m2,
+                }
+        }
+        _ => a == b,
+    }
+}
+
+/// Which blocks changed between two parses of an edited document: returns
+/// `(prefix, old_changed, new_changed)` so a renderer only re-measures
+/// `new[prefix..prefix + new_changed]`. Blocks after the edit match if they are equal
+/// apart from being shifted by the same byte/line offset.
+pub fn changed_blocks(old: &[Block], new: &[Block]) -> (usize, usize, usize) {
+    let prefix = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let (o, n) = (&old[prefix..], &new[prefix..]);
+    let shift = |a: &Block, b: &Block| {
+        (b.src.start as i64 - a.src.start as i64, b.lines.0 as i64 - a.lines.0 as i64)
+    };
+    let mut suffix = 0;
+    if let (Some(a), Some(b)) = (o.last(), n.last()) {
+        let d = shift(a, b);
+        suffix = o
+            .iter()
+            .rev()
+            .zip(n.iter().rev())
+            .take_while(|(a, b)| {
+                same_layout(&a.kind, &b.kind)
+                    && a.depth == b.depth
+                    && a.quote == b.quote
+                    && a.callout == b.callout
+                    && a.src.len() == b.src.len()
+                    && a.lines.1 - a.lines.0 == b.lines.1 - b.lines.0
+                    && shift(a, b) == d
+            })
+            .count();
+    }
+    (prefix, o.len() - suffix, n.len() - suffix)
+}
+
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod anchor_tests {
+    #[test]
+    fn duplicate_anchors_get_suffixes_in_linear_time() {
+        let mut src = String::new();
+        for _ in 0..5000 {
+            src.push_str("# Foo\n\npara\n\n");
+        }
+        src.push_str("# Foo 1\n");
+        let t = std::time::Instant::now();
+        let d = super::parse(&src);
+        assert!(t.elapsed().as_secs() < 2, "anchor dedup is not linear");
+        let a: Vec<&str> = d.toc.iter().map(|e| e.anchor.as_str()).collect();
+        assert_eq!(&a[..3], ["foo", "foo-1", "foo-2"]);
+        // a real heading whose slug collides with a generated one still gets a unique anchor
+        let set: std::collections::HashSet<&str> = a.iter().copied().collect();
+        assert_eq!(set.len(), a.len());
+    }
+}
+
+#[cfg(test)]
+mod diff_tests {
+    use super::*;
+    #[test]
+    fn changed_blocks_finds_only_the_edited_block() {
+        let a = "# A
+
+one
+
+two
+
+three
+";
+        let b = "# A
+
+one
+
+two, edited
+
+three
+";
+        let (x, y) = (parse(a), parse(b));
+        assert_eq!(changed_blocks(&x.blocks, &y.blocks), (2, 1, 1));
+        // inserting a block
+        let c = "# A
+
+one
+
+new
+
+two
+
+three
+";
+        assert_eq!(changed_blocks(&x.blocks, &parse(c).blocks), (2, 0, 1));
+        // identical
+        assert_eq!(changed_blocks(&x.blocks, &x.blocks), (x.blocks.len(), 0, 0));
+        // editing the first of many duplicate headings renumbers later anchors but changes
+        // no layout; task markers shift
+        let rep = "# H
+
+- [ ] t
+
+".repeat(50);
+        let edited = format!("# Hx{}", &rep[3..]);
+        assert_eq!(changed_blocks(&parse(&rep).blocks, &parse(&edited).blocks), (0, 1, 1));
+        // opening a code fence changes everything after it
+        let d = "# A
+
+```
+one
+
+two
+
+three
+";
+        let (p, o, n) = changed_blocks(&x.blocks, &parse(d).blocks);
+        assert_eq!(p, 1);
+        assert_eq!(o, x.blocks.len() - 1);
+        assert_eq!(n, 1);
+    }
+}

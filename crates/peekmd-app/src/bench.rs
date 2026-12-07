@@ -27,7 +27,8 @@ static ACTIVE: AtomicBool = AtomicBool::new(false);
 static KEY_SENT: Mutex<Option<Instant>> = Mutex::new(None);
 static SAMPLES: Mutex<Vec<(f64, Option<f64>)>> = Mutex::new(Vec::new());
 static MAIN_AT: OnceLock<(Instant, f64)> = OnceLock::new();
-static EXTRA: Mutex<Vec<(String, f64)>> = Mutex::new(Vec::new());
+/// (key, first value, max, sum, count)
+static EXTRA: Mutex<Vec<(String, f64, f64, f64, u32)>> = Mutex::new(Vec::new());
 
 pub fn init(cfg: BenchConfig) {
     ACTIVE.store(cfg.startup || cfg.typing > 0, Ordering::Relaxed);
@@ -54,16 +55,14 @@ pub fn since_main() -> f64 {
 
 pub fn note(key: &str, ms: f64) {
     if active() {
-        // keep the first value of each key; repeated keys also get a running max
         let mut v = EXTRA.lock().unwrap();
-        if v.iter().any(|(k, _)| k == key) {
-            let mk = format!("{key}_max");
-            match v.iter_mut().find(|(k, _)| *k == mk) {
-                Some(e) => e.1 = e.1.max(ms),
-                None => v.push((mk, ms)),
+        match v.iter_mut().find(|e| e.0 == key) {
+            Some(e) => {
+                e.2 = e.2.max(ms);
+                e.3 += ms;
+                e.4 += 1;
             }
-        } else {
-            v.push((key.to_string(), ms));
+            None => v.push((key.to_string(), ms, ms, ms, 1)),
         }
     }
 }
@@ -88,8 +87,13 @@ fn write_json(mut fields: Vec<(String, String)>) {
     if let Some((_, pre)) = MAIN_AT.get() {
         fields.push(("process_start_to_main_ms".into(), format!("{pre:.2}")));
     }
-    for (k, v) in EXTRA.lock().unwrap().iter() {
-        fields.push((k.clone(), format!("{v:.2}")));
+    for (k, first, max, sum, n) in EXTRA.lock().unwrap().iter() {
+        fields.push((k.clone(), format!("{first:.2}")));
+        if *n > 1 {
+            fields.push((format!("{k}_count"), n.to_string()));
+            fields.push((format!("{k}_mean"), format!("{:.2}", sum / *n as f64)));
+            fields.push((format!("{k}_max"), format!("{max:.2}")));
+        }
     }
     let body = fields.iter().map(|(k, v)| format!("  \"{k}\": {v}")).collect::<Vec<_>>().join(",\n");
     let json = format!("{{\n{body}\n}}\n");

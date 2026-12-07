@@ -71,20 +71,30 @@ impl Preview {
         }
     }
 
-    pub fn set_doc(&mut self, doc: Arc<MdDoc>, version: u64, cx: &mut Context<Self>) {
+    /// `diff` is `changed_blocks(current, doc)` computed off the UI thread; it is only trusted
+    /// if `based_on` is still the document on screen.
+    pub fn set_doc(&mut self, doc: Arc<MdDoc>, version: u64, diff: Option<(Arc<MdDoc>, (usize, usize, usize))>, cx: &mut Context<Self>) {
+        let t = std::time::Instant::now();
         let old = self.list.logical_scroll_top();
-        let old_len = self.doc.blocks.len();
         let new_len = doc.blocks.len();
-        self.doc = doc;
+        // Re-measure only the blocks the edit touched; the list keeps the scroll position
+        // and the cached heights of everything else.
+        let (prefix, old_n, new_n) = match diff {
+            Some((based_on, d)) if Arc::ptr_eq(&based_on, &self.doc) => d,
+            _ => (0, self.doc.blocks.len(), new_len),
+        };
+        // Freeing a big block list takes milliseconds; do it on a worker.
+        let prev = std::mem::replace(&mut self.doc, doc);
+        cx.background_spawn(async move { drop(prev) }).detach();
         self.version = version;
-        // Re-measure everything but keep the scroll position.
-        if old_len == new_len {
-            self.list.splice(0..old_len, new_len);
-        } else {
-            self.list.reset(new_len);
+        if old_n > 0 || new_n > 0 {
+            self.list.splice(prefix..prefix + old_n, new_n);
         }
-        self.suppress_echo = true;
-        self.list.scroll_to(ListOffset { item_ix: old.item_ix.min(new_len.saturating_sub(1)), offset_in_item: old.offset_in_item });
+        if old.item_ix >= new_len {
+            self.suppress_echo = true;
+            self.list.scroll_to(ListOffset { item_ix: new_len.saturating_sub(1), offset_in_item: px(0.) });
+        }
+        crate::bench::note("preview_set_doc_ms", t.elapsed().as_secs_f64() * 1000.0);
         cx.notify();
     }
 

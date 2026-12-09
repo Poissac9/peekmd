@@ -157,12 +157,15 @@ gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI over
 
 ### App icon
 
-`assets/peekmd-source.png` is a 1024 px transparent edit, made with GPT Image 2.6 Flare Edit
-(fal.ai), of the RustyFiles icon: the same orange bolt and charcoal material on a document
-sheet instead of a folder. The model, settings and full prompt are in `tools/icon_prompt.md`. `tools/make_icon.py` crops it
-to the visible pixels, centres it on a square transparent canvas so the document fills the
-icon edge to edge (no tile, like the other Windows 11 app icons), and writes
-`assets/peekmd.ico` (16 to 256 px, sharpened at 48 px and below) plus a 512 px PNG.
+A charcoal document sheet with an orange command-key mark (⌘). `assets/peekmd-sheet.png` is the
+blank sheet: the earlier GPT Image 2.6 Flare Edit icon (prompt in `tools/icon_prompt.md`) with
+its bolt and glow painted out. `tools/make_cmd_source.py` draws the ⌘ on it as a signed
+distance field (exact strokes, 1 px anti-aliased edge), fills it with the same orange gradient
+(#FFA25A top-left to #FF6A1A bottom-right) and adds a soft orange glow, writing
+`assets/peekmd-source.png`. `tools/make_icon.py` crops that to the visible pixels, centres it
+on a square transparent canvas so the document fills the icon edge to edge (no tile, like the
+other Windows 11 app icons), and writes `assets/peekmd.ico` (16 to 256 px, sharpened at 48 px
+and below) plus a 512 px PNG.
 `build.rs` embeds the `.ico` with `embed-resource` as icon resource 1, which GPUI loads for
 the window and taskbar and the registry entries point to (`peekmd.exe,0`).
 

@@ -1,5 +1,9 @@
 # App icon prompt
 
+This prompt made the original bolt icon. Only its document sheet is still used:
+`assets/peekmd-sheet.png` is that image with the bolt painted out, and
+`tools/make_cmd_source.py` draws the current command-key mark on it.
+
 Model: GPT Image 2.6 Flare **Edit** (fal.ai `openai/gpt-image-2.6/flare/edit`), `image_size`
 1024x1024, `background: "transparent"`, `quality: "high"`, PNG, 2 results; the first is
 `assets/peekmd-source.png`. Reference image: the RustyFiles app icon (charcoal folder with an

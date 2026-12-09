@@ -25,7 +25,7 @@ or a click outside closes it. The chevron in the title bar shows the address row
 sidebar; line numbers are in the palette and Settings. Whatever you open or turn on is
 remembered: tabs, layout (sidebar, view, Zen, toolbar), window position and size,
 word wrap, line numbers and synced scroll. Each file keeps its own view (viewer, split or
-editor), its own split divider position, its own zoom and its place (caret and scroll, in
+editor), its own split divider position, word wrap, sidebar, zoom and its place (caret and scroll, in
 the editor and the viewer), so it reopens exactly as you left it and changing one file
 leaves the others as they were. Drag the split divider to resize; double-click it for half
 and half. The whole title bar drags the window, like other Windows apps.

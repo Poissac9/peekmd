@@ -73,6 +73,10 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
     drag area and the controls on top keep their clicks.
     The resize edges (`platform/windows/events.rs`) are checked before the window-control
     areas, so the window still resizes from the title bar's top, left and right edges.
+    A left press on the drag area (`HTCAPTION`) is still shown to the app, but always goes
+    on to `DefWindowProc` afterwards. Before, any handler that marked it handled (the
+    workspace's focus handler did) cancelled it, so the window could not be dragged or
+    maximized with a double-click on the title bar.
 
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

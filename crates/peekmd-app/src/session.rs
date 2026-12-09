@@ -73,6 +73,22 @@ pub struct Session {
     pub file_splits: Vec<(PathBuf, f32)>,
     /// caret and scroll position of each file, most recent first
     pub file_places: Vec<FilePlace>,
+    /// word wrap set for a file, most recent first
+    pub file_wraps: Vec<(PathBuf, bool)>,
+    /// sidebar shown or hidden for a file, most recent first
+    pub file_sidebars: Vec<(PathBuf, bool)>,
+}
+
+/// Set a per-file on/off choice (one entry per file, most recent first).
+pub fn remember_flag(list: &mut Vec<(PathBuf, bool)>, p: PathBuf, on: bool) {
+    list.retain(|(q, _)| !crate::workspace::same_path(q, &p));
+    list.insert(0, (p, on));
+    list.truncate(500);
+}
+
+/// A file's on/off choice, if it has one.
+pub fn flag_for(list: &[(PathBuf, bool)], p: &std::path::Path) -> Option<bool> {
+    list.iter().find(|(q, _)| crate::workspace::same_path(q, p)).map(|(_, on)| *on)
 }
 
 pub fn session_path() -> PathBuf {
@@ -210,6 +226,13 @@ mod tests {
         assert_eq!(back.place_for(&a).and_then(|p| p.view_line), Some(41.0));
         let old: Session = serde_json::from_str(r#"{"tabs":[{"path":null,"recovery":null,"cursor":0,"top_line":0}]}"#).unwrap();
         assert!(old.file_places.is_empty() && old.tabs[0].view_line.is_none());
+
+        // word wrap and sidebar: one choice per file
+        remember_flag(&mut s.file_wraps, a.clone(), false);
+        remember_flag(&mut s.file_wraps, a_other_case.clone(), true);
+        assert_eq!(s.file_wraps.len(), 1);
+        assert_eq!(flag_for(&s.file_wraps, &a), Some(true));
+        assert_eq!(flag_for(&s.file_wraps, &b), None);
     }
 
     fn same_path_test(x: &std::path::Path, y: &std::path::Path) -> bool {

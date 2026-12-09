@@ -122,6 +122,9 @@ pub struct Tab {
     zoom: f32,
     /// editor share of the split view (0.5 = half), remembered per file
     split: f32,
+    /// word wrap and sidebar picked for this tab; `None` follows the defaults
+    wrap: Option<bool>,
+    sidebar: Option<bool>,
     pub preview: Option<Entity<Preview>>,
     md_task: Option<Task<()>>,
     /// a parse is running on the background pool; edits meanwhile set `md_dirty` instead of
@@ -146,7 +149,10 @@ pub struct Workspace {
     pub active: usize,
     pub settings: Settings,
     pub theme: Theme,
+    /// sidebar shown for the active tab
     sidebar: bool,
+    /// sidebar for files that have no choice of their own
+    default_sidebar: bool,
     sidebar_scroll: gpui::ScrollHandle,
     sidebar_sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
     view: PreviewMode,
@@ -246,6 +252,7 @@ impl Workspace {
             tabs: Vec::new(),
             active: 0,
             sidebar: session.ui.sidebar.unwrap_or(settings.sidebar),
+            default_sidebar: session.ui.sidebar.unwrap_or(settings.sidebar),
             sidebar_scroll: Default::default(),
             sidebar_sbar: Default::default(),
             view: if session.ui.view_chosen { session.ui.view.unwrap_or(PreviewMode::Preview) } else { PreviewMode::Preview },
@@ -301,6 +308,7 @@ impl Workspace {
     /// Show the active file in the view it was last read in (viewer, split or editor).
     fn apply_file_view(&mut self, cx: &mut Context<Self>) {
         let Some(tab) = self.tabs.get(self.active) else { return };
+        self.sidebar = tab.sidebar.unwrap_or(self.default_sidebar);
         if let Some(v) = tab.view {
             self.view = v;
             return;
@@ -379,11 +387,11 @@ impl Workspace {
 
     // ------------------------------------------------------------ tabs
 
-    fn editor_config(&self, zoom: f32) -> EditorConfig {
+    fn editor_config(&self, zoom: f32, wrap: Option<bool>) -> EditorConfig {
         EditorConfig {
             font_family: self.settings.font_family.clone().into(),
             font_size: (self.settings.font_size * zoom).clamp(6.0, 72.0),
-            wrap: self.settings.word_wrap,
+            wrap: wrap.unwrap_or(self.settings.word_wrap),
             line_numbers: self.settings.line_numbers,
             tab_size: self.settings.tab_size.max(1),
             insert_spaces: self.settings.insert_spaces,
@@ -393,7 +401,9 @@ impl Workspace {
     pub fn add_tab(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let zoom = doc.path.as_deref().map_or(1.0, |p| self.session.zoom_for(p));
         let split = doc.path.as_deref().map_or(0.5, |p| self.session.split_for(p));
-        let cfg = self.editor_config(zoom);
+        let wrap = doc.path.as_deref().and_then(|p| session::flag_for(&self.session.file_wraps, p));
+        let sidebar = doc.path.as_deref().and_then(|p| session::flag_for(&self.session.file_sidebars, p));
+        let cfg = self.editor_config(zoom, wrap);
         let theme = self.theme.clone();
         let base_dir = doc.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
         let untitled = doc.path.is_none();
@@ -429,6 +439,8 @@ impl Workspace {
             view: if untitled { Some(PreviewMode::Editor) } else { None },
             zoom,
             split,
+            wrap,
+            sidebar,
             preview,
             md_task: None,
             md_running: false,
@@ -752,7 +764,9 @@ impl Workspace {
             file_zooms: self.session.file_zooms.clone(),
             file_splits: self.session.file_splits.clone(),
             file_places: self.session.file_places.clone(),
-            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.default_view), view_chosen: self.view_chosen, zen: self.zen, zoom: None, tools: self.tools, setup_closed: !self.setup_open },
+            file_wraps: self.session.file_wraps.clone(),
+            file_sidebars: self.session.file_sidebars.clone(),
+            ui: UiState { sidebar: Some(self.default_sidebar), view: Some(self.default_view), view_chosen: self.view_chosen, zen: self.zen, zoom: None, tools: self.tools, setup_closed: !self.setup_open },
             window: self.window_state.clone(),
         }
     }
@@ -861,6 +875,8 @@ impl Workspace {
                     }
                 }
                 this.active = if had_files { keep.min(this.tabs.len().saturating_sub(1)) } else { active.min(this.tabs.len().saturating_sub(1)) };
+                // the tab in front shows its own view and sidebar, not the last restored tab's
+                this.apply_file_view(cx);
                 this.focus_editor(window, cx);
                 cx.notify();
             })
@@ -1182,8 +1198,9 @@ impl Workspace {
         if s == self.settings {
             return;
         }
-        self.sidebar = s.sidebar;
+        self.default_sidebar = s.sidebar;
         self.settings = s;
+        self.apply_file_view(cx);
         self.apply_editor_config(cx);
         self.apply_theme(window, cx);
         self.show_toast("Settings reloaded".into(), cx);
@@ -1192,7 +1209,7 @@ impl Workspace {
     fn apply_editor_config(&mut self, cx: &mut Context<Self>) {
         let zen = self.zen;
         for t in &self.tabs {
-            let cfg = self.editor_config(t.zoom);
+            let cfg = self.editor_config(t.zoom, t.wrap);
             let zoom = t.zoom;
             t.editor.update(cx, |e, cx| {
                 e.cfg = cfg;
@@ -1239,6 +1256,38 @@ impl Workspace {
                 cx.notify();
             });
         }
+        cx.notify();
+    }
+
+    /// Word wrap of the active tab.
+    fn active_wrap(&self) -> bool {
+        self.tabs.get(self.active).and_then(|t| t.wrap).unwrap_or(self.settings.word_wrap)
+    }
+
+    /// Wrap or unwrap the active file only, and remember it for that file.
+    fn toggle_wrap(&mut self, cx: &mut Context<Self>) {
+        let on = !self.active_wrap();
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        t.wrap = Some(on);
+        if let Some(p) = t.editor.read(cx).doc.path.clone() {
+            session::remember_flag(&mut self.session.file_wraps, p, on);
+        }
+        self.apply_editor_config(cx);
+        self.save_session(cx);
+        self.show_toast(format!("Word wrap {} for this file", if on { "on" } else { "off" }), cx);
+    }
+
+    /// Show or hide the sidebar for the active file only, and remember it for that file.
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let on = !self.sidebar;
+        self.sidebar = on;
+        if let Some(t) = self.tabs.get_mut(self.active) {
+            t.sidebar = Some(on);
+            if let Some(p) = t.editor.read(cx).doc.path.clone() {
+                session::remember_flag(&mut self.session.file_sidebars, p, on);
+            }
+        }
+        self.save_session(cx);
         cx.notify();
     }
 
@@ -1649,11 +1698,7 @@ impl Workspace {
             })))
             .child(
                 self.icon_button("sidebar-toggle", "panel-left", false)
-                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
-                        this.sidebar = !this.sidebar;
-                        this.save_session(cx);
-                        cx.notify();
-                    })),
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
             )
             .child(tabs)
             .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
@@ -2003,7 +2048,7 @@ impl Workspace {
             .child(act("tb-replace", "replace", self.replace_open, || Box::new(FindReplace)))
             .child(act("tb-goto", "jump", self.overlay == Overlay::Goto, || Box::new(GotoLine)))
             .child(sep())
-            .child(act("tb-wrap", "wrap", self.settings.word_wrap, || Box::new(ToggleWrap)))
+            .child(act("tb-wrap", "wrap", self.active_wrap(), || Box::new(ToggleWrap)))
             .child(act("tb-lines", "hash", self.settings.line_numbers, || Box::new(ToggleLineNumbers)))
             .when(mapped, |d| d.child(sep()).child(act("tb-tail", "tail", follow, || Box::new(ToggleTailFollow))))
             .child(div().flex_1())
@@ -2497,11 +2542,7 @@ impl Render for Workspace {
             }))
             .on_action(cx.listener(|this, _: &GotoLine, window, cx| this.open_overlay(Overlay::Goto, window, cx)))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_overlay(Overlay::Palette, window, cx)))
-            .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| {
-                this.settings.word_wrap = !this.settings.word_wrap;
-                this.settings.save();
-                this.apply_editor_config(cx);
-            }))
+            .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
             .on_action(cx.listener(|this, _: &ToggleLineNumbers, _, cx| {
                 this.settings.line_numbers = !this.settings.line_numbers;
                 this.settings.save();
@@ -2523,11 +2564,7 @@ impl Render for Workspace {
                 this.save_session(cx);
                 this.apply_editor_config(cx);
             }))
-            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| {
-                this.sidebar = !this.sidebar;
-                this.save_session(cx);
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &ToggleSyncScroll, _, cx| {
                 this.settings.sync_scroll = !this.settings.sync_scroll;
                 this.settings.save();

@@ -1002,6 +1002,13 @@ impl WindowsWindowInner {
             let handled = !result.propagate || result.default_prevented;
             self.state.borrow_mut().callbacks.input = Some(func);
 
+            // PeekMD: a press on the drag area always goes on to Windows, so it can move the
+            // window (and maximize it on a double-click) even when a handler in the app, such
+            // as a focus handler on the window, marked the press handled. The app still sees
+            // the press, so open menus close.
+            if button == MouseButton::Left && wparam.0 as u32 == HTCAPTION {
+                return None;
+            }
             if handled {
                 return Some(0);
             }

@@ -18,7 +18,7 @@ sheet = Image.open(os.path.join(assets, "peekmd-sheet.png")).convert("RGBA")
 N = sheet.width
 
 CX, CY = 520.0, 515.0  # centre of the sheet's body
-A, R, W = 62.0, 60.0, 44.0
+A, R, W = 72.0, 68.0, 66.0
 
 ys, xs = np.mgrid[0:N, 0:N].astype(np.float64)
 px, py = np.abs(xs + 0.5 - CX), np.abs(ys + 0.5 - CY)  # symmetric in both axes

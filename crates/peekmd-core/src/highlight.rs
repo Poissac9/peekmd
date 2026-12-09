@@ -351,6 +351,27 @@ fn push(out: &mut Spans, a: usize, b: usize, t: Tok) {
 /// Highlight one line (without its terminator). Returns the state for the next line.
 pub fn highlight_line(lang: Lang, line: &str, state_in: u8, out: &mut Spans) -> u8 {
     out.clear();
+    let st = highlight_raw(lang, line, state_in, out);
+    // The scanners work on bytes. Snap every span to whole characters so no caller can
+    // slice a line inside a multi-byte character (emoji, accented letters, CJK).
+    if !line.is_ascii() {
+        let snap = |mut x: usize, up: bool| {
+            x = x.min(line.len());
+            while !line.is_char_boundary(x) {
+                if up { x += 1 } else { x -= 1 }
+            }
+            x as u32
+        };
+        out.retain(|sp| {
+            sp.0 = snap(sp.0 as usize, false);
+            sp.1 = snap(sp.1 as usize, true);
+            sp.1 > sp.0
+        });
+    }
+    st
+}
+
+fn highlight_raw(lang: Lang, line: &str, state_in: u8, out: &mut Spans) -> u8 {
     match lang {
         Lang::Plain => state::NORMAL,
         Lang::Markdown => markdown_line(line, state_in, out),
@@ -414,13 +435,13 @@ fn code_line(sp: &Spec, line: &str, state_in: u8, out: &mut Spans) -> u8 {
     }
     while i < n {
         let c = b[i];
-        let rest = &line[i..];
+        let rest = &b[i..];
         // comments
         if let Some(lc) = sp.line_comment.iter().find(|lc| {
             if sp.case_insensitive {
-                rest.len() >= lc.len() && rest.as_bytes()[..lc.len()].eq_ignore_ascii_case(lc.as_bytes())
+                rest.len() >= lc.len() && rest[..lc.len()].eq_ignore_ascii_case(lc.as_bytes())
             } else {
-                rest.starts_with(**lc)
+                rest.starts_with(lc.as_bytes())
             }
         }) {
             let _ = lc;
@@ -428,8 +449,8 @@ fn code_line(sp: &Spec, line: &str, state_in: u8, out: &mut Spans) -> u8 {
             return state::NORMAL;
         }
         if let Some((start, end)) = sp.block_comment {
-            if rest.starts_with(start) {
-                match rest[start.len()..].find(end) {
+            if rest.starts_with(start.as_bytes()) {
+                match memchr::memmem::find(&rest[start.len()..], end.as_bytes()) {
                     Some(p) => {
                         let e = i + start.len() + p + end.len();
                         push(out, i, e, Tok::Comment);
@@ -444,9 +465,9 @@ fn code_line(sp: &Spec, line: &str, state_in: u8, out: &mut Spans) -> u8 {
             }
         }
         // strings
-        if sp.triple_quotes && (rest.starts_with("\"\"\"") || rest.starts_with("'''")) {
+        if sp.triple_quotes && (rest.starts_with(b"\"\"\"") || rest.starts_with(b"'''")) {
             let q = &rest[..3];
-            match rest[3..].find(q) {
+            match memchr::memmem::find(&rest[3..], q) {
                 Some(p) => {
                     let e = i + 3 + p + 3;
                     push(out, i, e, Tok::Str);
@@ -455,7 +476,7 @@ fn code_line(sp: &Spec, line: &str, state_in: u8, out: &mut Spans) -> u8 {
                 }
                 None => {
                     push(out, i, n, Tok::Str);
-                    return if q == "\"\"\"" { state::TRIPLE_DQ } else { state::TRIPLE_SQ };
+                    return if q == b"\"\"\"" { state::TRIPLE_DQ } else { state::TRIPLE_SQ };
                 }
             }
         }
@@ -599,7 +620,7 @@ fn markdown_line(line: &str, state_in: u8, out: &mut Spans) -> u8 {
         if (c == b'-' || c == b'*' || c == b'+') && b.get(i + 1) == Some(&b' ') {
             push(out, i, i + 1, Tok::Marker);
             i += 2;
-            if line[i..].starts_with("[ ]") || line[i..].starts_with("[x]") || line[i..].starts_with("[X]") {
+            if b[i..].starts_with(b"[ ]") || b[i..].starts_with(b"[x]") || b[i..].starts_with(b"[X]") {
                 push(out, i, i + 3, Tok::Marker);
                 i += 3;
             }
@@ -672,7 +693,7 @@ fn md_inline(line: &str, from: usize, out: &mut Spans) {
                     }
                 }
             }
-            b'h' if line[i..].starts_with("http://") || line[i..].starts_with("https://") => {
+            b'h' if b[i..].starts_with(b"http://") || b[i..].starts_with(b"https://") => {
                 let mut j = i;
                 while j < n && !b[j].is_ascii_whitespace() && b[j] != b')' && b[j] != b'>' {
                     j += 1;
@@ -715,13 +736,13 @@ fn json_line(line: &str, out: &mut Spans) -> u8 {
             }
             push(out, i, j, Tok::Number);
             i = j;
-        } else if line[i..].starts_with("true") || line[i..].starts_with("null") {
+        } else if b[i..].starts_with(b"true") || b[i..].starts_with(b"null") {
             push(out, i, i + 4, Tok::Keyword);
             i += 4;
-        } else if line[i..].starts_with("false") {
+        } else if b[i..].starts_with(b"false") {
             push(out, i, i + 5, Tok::Keyword);
             i += 5;
-        } else if line[i..].starts_with("//") {
+        } else if b[i..].starts_with(b"//") {
             push(out, i, n, Tok::Comment);
             break;
         } else {
@@ -819,10 +840,10 @@ fn log_line(line: &str, out: &mut Spans) -> u8 {
         ("WARNING", Tok::Warn), ("WARN", Tok::Warn), ("INFO", Tok::Info), ("NOTICE", Tok::Info),
         ("DEBUG", Tok::Comment), ("TRACE", Tok::Comment), ("VERBOSE", Tok::Comment),
     ];
-    let head = &line[..line.len().min(160)];
+    let head = &b[..b.len().min(160)];
     let mut found: Option<(usize, usize, Tok)> = None;
     for (word, tok) in LEVELS {
-        if let Some(p) = memchr::memmem::find(head.as_bytes(), word.as_bytes()) {
+        if let Some(p) = memchr::memmem::find(head, word.as_bytes()) {
             let before_ok = p == 0 || !b[p - 1].is_ascii_alphanumeric();
             let after = p + word.len();
             let after_ok = after >= b.len() || !b[after].is_ascii_alphanumeric();
@@ -897,8 +918,8 @@ fn xml_line(line: &str, state_in: u8, out: &mut Spans) -> u8 {
         }
     }
     while i < n {
-        if line[i..].starts_with("<!--") {
-            match line[i..].find("-->") {
+        if b[i..].starts_with(b"<!--") {
+            match memchr::memmem::find(&b[i..], b"-->") {
                 Some(p) => {
                     push(out, i, i + p + 3, Tok::Comment);
                     i += p + 3;
@@ -1046,5 +1067,42 @@ mod tests {
         assert_eq!(Lang::from_path(Path::new("Cargo.lock")), Lang::Toml);
         assert_eq!(Lang::from_path(Path::new("x.LOG")), Lang::Log);
         assert_eq!(Lang::from_fence("rust,ignore"), Lang::Rust);
+    }
+    #[test]
+    fn multibyte_text_never_splits_a_character() {
+        use Lang::*;
+        const ALL: [Lang; 30] = [
+            Plain, Markdown, Rust, Json, Toml, Yaml, Python, JavaScript, TypeScript, C, Cpp, CSharp, Go,
+            Java, Kotlin, Swift, Shell, PowerShell, Batch, Css, Html, Xml, Sql, Ini, Lua, Ruby, Php, Log,
+            Csv, Diff,
+        ];
+        // The line that crashed PeekMD on an HTML landing page, plus markup glued to emoji,
+        // accents and CJK in every position a scanner might stop.
+        let mut lines = vec![
+            r##"<p class="n-apply"><a href="#apply">link to apply below</a> <span class="n-hand" aria-hidden="true">👇</span></p>"##.to_string(),
+        ];
+        let marks = [
+            "<!--", "-->", "<", ">", "&amp;", "\"", "'", "`", "//", "/*", "*/", "#", "--", "\"\"\"", "'''",
+            "[ ]", "http://x", "true", "false", "null", "ERROR", "1.5", "=", ": ", ",", "\t", "$x", "@",
+        ];
+        for m in marks {
+            for ch in ["👇", "é", "日本", "🇫🇷"] {
+                lines.push(format!("{ch}{m}{ch}"));
+                lines.push(format!("a{m}{ch}{m}b"));
+                lines.push(format!("{m}{ch} {ch}{m}"));
+            }
+        }
+        let mut sp = Spans::new();
+        for lang in ALL {
+            for st in 0..8u8 {
+                for l in &lines {
+                    highlight_line(lang, l, st, &mut sp);
+                    for &(a, b, _) in sp.iter() {
+                        assert!(l.is_char_boundary(a as usize) && l.is_char_boundary(b as usize), "{lang:?} {l:?} {a}..{b}");
+                        assert!(a < b && b as usize <= l.len());
+                    }
+                }
+            }
+        }
     }
 }

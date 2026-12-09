@@ -7,7 +7,7 @@ use crate::editor::{Editor, EditorConfig, EditorEvent};
 use crate::icons::icon_path;
 use crate::input::{InputEvent, LineInput};
 use crate::preview::{Preview, PreviewEvent};
-use crate::session::{self, Session, TabState, UiState, WindowState};
+use crate::session::{self, FilePlace, Session, TabState, UiState, WindowState};
 use crate::settings::{PreviewMode, Settings, ThemeSetting, settings_path};
 use crate::theme::{Theme, ThemeMode};
 use futures::StreamExt;
@@ -120,6 +120,8 @@ pub struct Tab {
     view: Option<PreviewMode>,
     /// zoom of this tab only (1.0 = 100%), remembered per file in the session
     zoom: f32,
+    /// editor share of the split view (0.5 = half), remembered per file
+    split: f32,
     pub preview: Option<Entity<Preview>>,
     md_task: Option<Task<()>>,
     /// a parse is running on the background pool; edits meanwhile set `md_dirty` instead of
@@ -148,6 +150,12 @@ pub struct Workspace {
     sidebar_scroll: gpui::ScrollHandle,
     sidebar_sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
     view: PreviewMode,
+    /// view for Markdown files that have none of their own yet (the Quick setup choice)
+    default_view: PreviewMode,
+    /// the split divider is being dragged
+    split_drag: bool,
+    /// where the split panes were drawn last frame, to turn the pointer into a ratio
+    split_bounds: std::rc::Rc<std::cell::Cell<gpui::Bounds<gpui::Pixels>>>,
     zen: bool,
     tools: bool,
     setup_open: bool,
@@ -241,6 +249,9 @@ impl Workspace {
             sidebar_scroll: Default::default(),
             sidebar_sbar: Default::default(),
             view: if session.ui.view_chosen { session.ui.view.unwrap_or(PreviewMode::Preview) } else { PreviewMode::Preview },
+            default_view: if session.ui.view_chosen { session.ui.view.unwrap_or(PreviewMode::Preview) } else { PreviewMode::Preview },
+            split_drag: false,
+            split_bounds: Default::default(),
             zen: session.ui.zen,
             tools: session.ui.tools,
             setup_open: !session.ui.setup_closed,
@@ -294,12 +305,11 @@ impl Workspace {
             self.view = v;
             return;
         }
+        // a file keeps its own view; one never set uses the default, not the previous tab's
         let path = tab.editor.read(cx).doc.path.clone();
-        if let Some(p) = path {
-            if let Some((_, v)) = self.session.file_views.iter().find(|(q, _)| same_path(q, &p)) {
-                self.view = *v;
-            }
-        }
+        self.view = path
+            .and_then(|p| self.session.file_views.iter().find(|(q, _)| same_path(q, &p)).map(|(_, v)| *v))
+            .unwrap_or(self.default_view);
     }
 
     /// Work that is not needed for the first frame: file watcher, timers.
@@ -382,6 +392,7 @@ impl Workspace {
 
     pub fn add_tab(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) -> usize {
         let zoom = doc.path.as_deref().map_or(1.0, |p| self.session.zoom_for(p));
+        let split = doc.path.as_deref().map_or(0.5, |p| self.session.split_for(p));
         let cfg = self.editor_config(zoom);
         let theme = self.theme.clone();
         let base_dir = doc.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
@@ -417,6 +428,7 @@ impl Workspace {
             editor,
             view: if untitled { Some(PreviewMode::Editor) } else { None },
             zoom,
+            split,
             preview,
             md_task: None,
             md_running: false,
@@ -516,8 +528,11 @@ impl Workspace {
 
     pub fn add_loaded(&mut self, doc: Document, t0: Instant, window: &mut Window, cx: &mut Context<Self>) {
         let path = doc.path.clone();
-        self.add_tab(doc, window, cx);
+        let ix = self.add_tab(doc, window, cx);
         self.opened_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
+        if let Some(place) = path.as_deref().and_then(|p| self.session.place_for(p)).cloned() {
+            self.restore_place(ix, place.cursor, place.top_line, place.view_line, cx);
+        }
         if let Some(p) = path {
             self.session.push_recent(p.clone());
             self.watch(p);
@@ -590,6 +605,9 @@ impl Workspace {
     }
 
     fn remove_tab(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(place) = self.place_of(ix, cx) {
+            self.session.remember_place(place);
+        }
         let tab = self.tabs.remove(ix);
         if let Some(id) = &tab.recovery_id {
             session::remove_recovery(id);
@@ -717,7 +735,14 @@ impl Workspace {
                     recovery = Some(id);
                 }
             }
-            tabs.push(TabState { path: e.doc.path.clone(), recovery, cursor: e.sel.head, top_line: e.top_line });
+            let view_line = t.preview.as_ref().and_then(|p| p.read(cx).saved_line());
+            tabs.push(TabState { path: e.doc.path.clone(), recovery, cursor: e.sel.head, top_line: e.top_line, view_line });
+        }
+        // open files keep their spot too, in case they are closed without the session
+        for ix in 0..self.tabs.len() {
+            if let Some(place) = self.place_of(ix, cx) {
+                self.session.remember_place(place);
+            }
         }
         Session {
             tabs,
@@ -725,7 +750,9 @@ impl Workspace {
             recent: self.session.recent.clone(),
             file_views: self.session.file_views.clone(),
             file_zooms: self.session.file_zooms.clone(),
-            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), view_chosen: self.view_chosen, zen: self.zen, zoom: None, tools: self.tools, setup_closed: !self.setup_open },
+            file_splits: self.session.file_splits.clone(),
+            file_places: self.session.file_places.clone(),
+            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.default_view), view_chosen: self.view_chosen, zen: self.zen, zoom: None, tools: self.tools, setup_closed: !self.setup_open },
             window: self.window_state.clone(),
         }
     }
@@ -809,7 +836,7 @@ impl Workspace {
                             (None, None) => None,
                         };
                         if let Some(d) = doc {
-                            out.push((d, t.recovery.clone(), t.cursor, t.top_line));
+                            out.push((d, t.recovery.clone(), t.cursor, t.top_line, t.view_line));
                         }
                     }
                     out
@@ -819,7 +846,7 @@ impl Workspace {
                 // files given on the command line stay in front; session tabs join them
                 let had_files = this.tabs.iter().any(|t| t.editor.read(cx).doc.path.is_some());
                 let keep = this.active;
-                for (doc, rec, cursor, top) in docs {
+                for (doc, rec, cursor, top, view_line) in docs {
                     let path = doc.path.clone();
                     if let Some(p) = &path {
                         if this.tabs.iter().any(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|q| same_path(q, p))) {
@@ -828,12 +855,7 @@ impl Workspace {
                     }
                     let ix = this.add_tab(doc, window, cx);
                     this.tabs[ix].recovery_id = rec;
-                    this.tabs[ix].editor.update(cx, |e, cx| {
-                        let c = cursor.min(e.doc.len());
-                        e.sel = Selection::caret(c);
-                        e.top_line = top.min(e.doc.line_count().saturating_sub(1));
-                        cx.notify();
-                    });
+                    this.restore_place(ix, cursor, top, view_line, cx);
                     if let Some(p) = path {
                         this.watch(p);
                     }
@@ -1220,6 +1242,56 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Set the active tab's split and remember it for its file.
+    fn set_split(&mut self, r: f32, cx: &mut Context<Self>) {
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        t.split = r.clamp(0.2, 0.8);
+        let r = t.split;
+        if let Some(p) = t.editor.read(cx).doc.path.clone() {
+            self.session.remember_split(p, r);
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    fn end_split_drag(&mut self, cx: &mut Context<Self>) {
+        if !self.split_drag {
+            return;
+        }
+        self.split_drag = false;
+        let r = self.tabs.get(self.active).map_or(0.5, |t| t.split);
+        self.set_split(r, cx);
+    }
+
+    /// Caret and scroll position of a tab's file (None for untitled tabs).
+    fn place_of(&self, ix: usize, cx: &App) -> Option<FilePlace> {
+        let t = self.tabs.get(ix)?;
+        let e = t.editor.read(cx);
+        let path = e.doc.path.clone()?;
+        // a viewer not parsed yet keeps the spot it is about to restore
+        let view_line = t.preview.as_ref().and_then(|p| p.read(cx).saved_line()).or_else(|| self.session.place_for(&path).and_then(|q| q.view_line));
+        Some(FilePlace { path, cursor: e.sel.head, top_line: e.top_line, view_line })
+    }
+
+    /// Put a tab back at a saved caret and scroll position (editor and viewer).
+    fn restore_place(&mut self, ix: usize, cursor: usize, top: usize, view_line: Option<f64>, cx: &mut Context<Self>) {
+        let Some(t) = self.tabs.get(ix) else { return };
+        t.editor.update(cx, |e, cx| {
+            e.sel = Selection::caret(cursor.min(e.doc.len()));
+            e.top_line = top.min(e.doc.line_count().saturating_sub(1));
+            cx.notify();
+        });
+        if let (Some(p), Some(line)) = (&t.preview, view_line) {
+            p.update(cx, |p, cx| {
+                if p.doc.blocks.is_empty() {
+                    p.restore_line = Some(line);
+                } else {
+                    p.scroll_to_line_f(line, false, cx);
+                }
+            });
+        }
+    }
+
     /// Zoom of the active tab (1.0 = 100%).
     fn zoom(&self) -> f32 {
         self.tabs.get(self.active).map_or(1.0, |t| t.zoom)
@@ -1555,7 +1627,12 @@ impl Workspace {
                 .child(icon(name, t.icon, 14.))
         };
         let t = &self.theme;
+        // The whole bar drags the window, like other Windows apps: the gaps between tabs,
+        // the strip above them and the space around the buttons. Tabs and buttons sit on
+        // top and keep their clicks (only the topmost hitbox counts, gpui patch 12).
         div()
+            .id("titlebar")
+            .window_control_area(WindowControlArea::Drag)
             .flex()
             .flex_row()
             .items_center()
@@ -1580,7 +1657,8 @@ impl Workspace {
             )
             .child(tabs)
             .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
-            .child(div().id("drag").flex_1().h_full().window_control_area(WindowControlArea::Drag))
+            // keeps a strip to grab even when many tabs are open (the tabs shrink first)
+            .child(div().flex_1().min_w(px(48.)).h_full())
             .when(self.is_markdown_tab(cx), |d| d.child(self.view_segment(cx)))
             .child(self.icon_button("tb-search", "search", self.find_open).on_click(|_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(Find), cx)))
             .child(
@@ -2070,15 +2148,63 @@ impl Workspace {
         let view = if is_md { self.view } else { PreviewMode::Editor };
         let ed = div().flex_1().min_w(px(0.)).h_full().child(tab.editor.clone());
         match (view, &tab.preview) {
-            (PreviewMode::Split, Some(p)) => div()
-                .flex()
-                .flex_row()
-                .flex_1()
-                .min_h(px(0.))
-                .child(ed)
-                .child(div().w(px(1.)).h_full().bg(t.divider))
-                .child(div().flex_1().min_w(px(0.)).h_full().child(p.clone()))
-                .into_any_element(),
+            (PreviewMode::Split, Some(p)) => {
+                let cell = self.split_bounds.clone();
+                let dragging = self.split_drag;
+                // pixel widths from last frame's measured width, so the line and its grab
+                // handle line up exactly (a first frame falls back to a fraction)
+                let w = self.split_bounds.get().size.width;
+                let ed_w: gpui::DefiniteLength = if w > px(100.) { (w * tab.split).floor().into() } else { gpui::relative(tab.split) };
+                let handle_left: gpui::DefiniteLength = if w > px(100.) { ((w * tab.split).floor() - px(4.)).into() } else { gpui::relative(tab.split) };
+                div()
+                    .relative()
+                    .flex()
+                    .flex_row()
+                    .flex_1()
+                    .min_h(px(0.))
+                    .child(div().flex_none().w(ed_w).min_w(px(0.)).h_full().child(tab.editor.clone()))
+                    .child(div().flex_none().w(px(1.)).h_full().bg(if dragging { t.accent } else { t.divider }))
+                    .child(div().flex_1().min_w(px(0.)).h_full().child(p.clone()))
+                    .child(
+                        gpui::canvas(
+                            move |b, window, _| {
+                                if cell.get() != b {
+                                    cell.set(b);
+                                    window.refresh(); // redraw once with the new width
+                                }
+                            },
+                            |_, _, _, _| {},
+                        )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full(),
+                    )
+                    .child(
+                        // drawn last so it sits over both panes: 9 px to grab around the line;
+                        // drag to resize, double-click for half and half
+                        div()
+                            .id("split-divider")
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .left(handle_left)
+                            .w(px(9.))
+                            .cursor(gpui::CursorStyle::ResizeLeftRight)
+                            .occlude()
+                            .on_mouse_down(gpui::MouseButton::Left, cx.listener(|this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                if ev.click_count >= 2 {
+                                    this.set_split(0.5, cx);
+                                    this.split_drag = false;
+                                } else {
+                                    this.split_drag = true;
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element()
+            }
             (PreviewMode::Preview, Some(p)) => div().flex().flex_1().min_h(px(0.)).child(div().size_full().child(p.clone())).into_any_element(),
             _ => div().flex().flex_1().min_h(px(0.)).child(ed).into_any_element(),
         }
@@ -2309,6 +2435,24 @@ impl Render for Workspace {
             .bg(t.window_bg)
             .text_color(t.text)
             .font_family(SharedString::from(self.settings.ui_font_family.clone()))
+            .when(self.split_drag, |d| {
+                d.cursor(gpui::CursorStyle::ResizeLeftRight)
+                    .on_mouse_move(cx.listener(|this, ev: &gpui::MouseMoveEvent, _, cx| {
+                        if ev.pressed_button != Some(gpui::MouseButton::Left) {
+                            this.end_split_drag(cx);
+                            return;
+                        }
+                        let b = this.split_bounds.get();
+                        if b.size.width > px(100.) {
+                            let r = f32::from(ev.position.x - b.origin.x) / f32::from(b.size.width);
+                            if let Some(t) = this.tabs.get_mut(this.active) {
+                                t.split = r.clamp(0.2, 0.8);
+                            }
+                            cx.notify();
+                        }
+                    }))
+                    .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.end_split_drag(cx)))
+            })
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
             .on_action(cx.listener(|_, _: &OpenFile, window, cx| {
                 let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
@@ -2636,7 +2780,7 @@ impl Workspace {
             SetupItem::Reopen => self.settings.restore_session,
             SetupItem::StartWithWindows => r.run_at_login,
             SetupItem::Autosave => self.settings.autosave_secs > 0,
-            SetupItem::PreviewBeside => self.view == PreviewMode::Split,
+            SetupItem::PreviewBeside => self.default_view == PreviewMode::Split,
             SetupItem::OneWindow => self.settings.single_instance,
         }
     }
@@ -2694,7 +2838,8 @@ impl Workspace {
             SetupItem::Reopen => self.settings.restore_session = !on,
             SetupItem::Autosave => self.settings.autosave_secs = if on { 0 } else { 10 },
             SetupItem::PreviewBeside => {
-                self.set_view(if on { PreviewMode::Preview } else { PreviewMode::Split }, window, cx);
+                self.default_view = if on { PreviewMode::Preview } else { PreviewMode::Split };
+                self.set_view(self.default_view, window, cx);
             }
             SetupItem::OneWindow => self.settings.single_instance = !on,
         }

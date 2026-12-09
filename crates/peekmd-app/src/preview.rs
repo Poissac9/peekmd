@@ -89,6 +89,8 @@ pub struct Preview {
     pub font_scale: f32,
     /// set while we scroll programmatically, so the scroll handler doesn't echo it back
     pub suppress_echo: bool,
+    /// scroll position to put back once the document is parsed (a reopened file)
+    pub restore_line: Option<f64>,
     pub hovered: bool,
     sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
     /// web images being downloaded (see `remote_image_path`)
@@ -148,6 +150,7 @@ impl Preview {
             zen: false,
             font_scale: 1.0,
             suppress_echo: false,
+            restore_line: None,
             hovered: false,
             sbar: Default::default(),
             fetching: Default::default(),
@@ -186,6 +189,11 @@ impl Preview {
         if old.item_ix >= new_len {
             self.suppress_echo = true;
             self.list.scroll_to(ListOffset { item_ix: new_len.saturating_sub(1), offset_in_item: px(0.) });
+        }
+        if let Some(line) = self.restore_line.take() {
+            if new_len > 0 {
+                self.scroll_to_line_f(line, false, cx);
+            }
         }
         crate::bench::note("preview_set_doc_ms", t.elapsed().as_secs_f64() * 1000.0);
         self.fetch_remote_images(cx);
@@ -292,7 +300,7 @@ impl Preview {
     }
 
     /// The top of the view as a fractional source line.
-    fn top_line_f(&self) -> Option<f64> {
+    pub fn top_line_f(&self) -> Option<f64> {
         let top = self.list.logical_scroll_top();
         let b = self.doc.blocks.get(top.item_ix)?;
         let span = (b.lines.1 + 1).saturating_sub(b.lines.0).max(1) as f64;
@@ -301,6 +309,11 @@ impl Preview {
             _ => 0.0,
         };
         Some(b.lines.0 as f64 + frac * span)
+    }
+
+    /// Scroll position to save: the one still waiting to be restored, else the current one.
+    pub fn saved_line(&self) -> Option<f64> {
+        self.restore_line.or_else(|| self.top_line_f())
     }
 
     pub fn scroll_to_block(&mut self, ix: usize, cx: &mut Context<Self>) {

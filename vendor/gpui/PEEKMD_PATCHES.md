@@ -66,5 +66,13 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
     or `None` when it was only measured; lets the Markdown preview hit-test its text for
     selection without panicking on blocks that are off screen.
 
+12. **Topmost window-control hitbox wins** (`window.rs`). The Windows hit test used to
+    return the first registered window-control area anywhere under the pointer, so a
+    title bar marked as a drag area swallowed the tabs and buttons on it. Now only the
+    topmost hitbox under the pointer counts, so PeekMD marks its whole title bar as the
+    drag area and the controls on top keep their clicks.
+    The resize edges (`platform/windows/events.rs`) are checked before the window-control
+    areas, so the window still resizes from the title bar's top, left and right edges.
+
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

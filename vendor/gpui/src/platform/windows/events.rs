@@ -865,6 +865,25 @@ impl WindowsWindowInner {
             return None;
         }
 
+        // PeekMD: the resize edges come first, so a title bar that is all drag area still
+        // resizes from its top, left and right edges like any other window.
+        if self.hide_title_bar && !self.state.borrow().is_maximized() {
+            let hit = unsafe { DefWindowProcW(handle, msg, wparam, lparam) };
+            if matches!(
+                hit.0 as u32,
+                HTRIGHT | HTLEFT | HTTOPLEFT | HTTOP | HTTOPRIGHT | HTBOTTOMRIGHT | HTBOTTOM | HTBOTTOMLEFT
+            ) {
+                return Some(hit.0);
+            }
+            let dpi = unsafe { GetDpiForWindow(handle) };
+            let frame_y = unsafe { GetSystemMetricsForDpi(SM_CYFRAME, dpi) };
+            let mut pt = POINT { x: lparam.signed_loword().into(), y: lparam.signed_hiword().into() };
+            unsafe { ScreenToClient(handle, &mut pt).ok().log_err() };
+            if pt.y >= 0 && pt.y <= frame_y {
+                return Some(HTTOP as _);
+            }
+        }
+
         let mut lock = self.state.borrow_mut();
         if let Some(mut callback) = lock.callbacks.hit_test_window_control.take() {
             drop(lock);

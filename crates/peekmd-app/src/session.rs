@@ -16,6 +16,19 @@ pub struct TabState {
     pub recovery: Option<String>,
     pub cursor: usize,
     pub top_line: usize,
+    /// viewer scroll position as a fractional source line (Markdown tabs)
+    #[serde(default)]
+    pub view_line: Option<f64>,
+}
+
+/// Where the reader was in a file, so it reopens at the same spot.
+#[derive(Clone, Debug, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct FilePlace {
+    pub path: PathBuf,
+    pub cursor: usize,
+    pub top_line: usize,
+    pub view_line: Option<f64>,
 }
 
 /// Panels and modes the user switched; `None` means "use the settings default".
@@ -56,6 +69,10 @@ pub struct Session {
     pub file_views: Vec<(PathBuf, crate::settings::PreviewMode)>,
     /// zoom of each file that is not at 100%, most recent first
     pub file_zooms: Vec<(PathBuf, f32)>,
+    /// editor share of the split view for each file not at 50%, most recent first
+    pub file_splits: Vec<(PathBuf, f32)>,
+    /// caret and scroll position of each file, most recent first
+    pub file_places: Vec<FilePlace>,
 }
 
 pub fn session_path() -> PathBuf {
@@ -103,6 +120,29 @@ impl Session {
         self.file_zooms.iter().find(|(q, _)| crate::workspace::same_path(q, p)).map_or(1.0, |(_, z)| z.clamp(0.5, 3.0))
     }
 
+    /// Remember a file's split (editor share of the width); 50% is the default.
+    pub fn remember_split(&mut self, p: PathBuf, r: f32) {
+        self.file_splits.retain(|(q, _)| !crate::workspace::same_path(q, &p));
+        if (r - 0.5).abs() > 0.005 {
+            self.file_splits.insert(0, (p, r));
+            self.file_splits.truncate(500);
+        }
+    }
+
+    pub fn split_for(&self, p: &std::path::Path) -> f32 {
+        self.file_splits.iter().find(|(q, _)| crate::workspace::same_path(q, p)).map_or(0.5, |(_, r)| r.clamp(0.2, 0.8))
+    }
+
+    pub fn remember_place(&mut self, place: FilePlace) {
+        self.file_places.retain(|q| !crate::workspace::same_path(&q.path, &place.path));
+        self.file_places.insert(0, place);
+        self.file_places.truncate(500);
+    }
+
+    pub fn place_for(&self, p: &std::path::Path) -> Option<&FilePlace> {
+        self.file_places.iter().find(|q| crate::workspace::same_path(&q.path, p))
+    }
+
     pub fn push_recent(&mut self, p: PathBuf) {
         self.recent.retain(|r| r != &p);
         self.recent.insert(0, p);
@@ -131,4 +171,48 @@ pub fn remove_recovery(id: &str) {
     std::thread::spawn(move || {
         let _ = std::fs::remove_file(p);
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn per_file_memory() {
+        let mut s = Session::default();
+        let a = PathBuf::from(r"C:\Docs\A.md");
+        let a_other_case = PathBuf::from(r"c:\docs\a.md");
+        let b = PathBuf::from(r"C:\Docs\B.md");
+
+        // zoom and split: only non-default values are stored, per file, case-insensitively
+        s.remember_zoom(a.clone(), 1.3);
+        assert_eq!(s.zoom_for(&a_other_case), 1.3);
+        assert_eq!(s.zoom_for(&b), 1.0);
+        s.remember_zoom(a.clone(), 1.0);
+        assert!(s.file_zooms.is_empty());
+        s.remember_split(a.clone(), 0.3);
+        assert_eq!(s.split_for(&a), 0.3);
+        assert_eq!(s.split_for(&b), 0.5);
+        s.remember_split(a.clone(), 0.5);
+        assert!(s.file_splits.is_empty());
+
+        // place: one entry per file, most recent first
+        s.remember_place(FilePlace { path: a.clone(), cursor: 5, top_line: 2, view_line: Some(40.5) });
+        s.remember_place(FilePlace { path: b.clone(), cursor: 1, top_line: 0, view_line: None });
+        s.remember_place(FilePlace { path: a_other_case.clone(), cursor: 9, top_line: 3, view_line: Some(41.0) });
+        assert_eq!(s.file_places.len(), 2);
+        assert_eq!(s.place_for(&a).map(|p| p.cursor), Some(9));
+        assert!(same_path_test(&s.file_places[0].path, &a));
+
+        // survives a save/load round trip, and old sessions without the fields still load
+        let json = serde_json::to_string(&s).unwrap();
+        let back: Session = serde_json::from_str(&json).unwrap();
+        assert_eq!(back.place_for(&a).and_then(|p| p.view_line), Some(41.0));
+        let old: Session = serde_json::from_str(r#"{"tabs":[{"path":null,"recovery":null,"cursor":0,"top_line":0}]}"#).unwrap();
+        assert!(old.file_places.is_empty() && old.tabs[0].view_line.is_none());
+    }
+
+    fn same_path_test(x: &std::path::Path, y: &std::path::Path) -> bool {
+        crate::workspace::same_path(x, y)
+    }
 }

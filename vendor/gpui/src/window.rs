@@ -1135,12 +1135,17 @@ impl Window {
             Box::new(move || {
                 handle
                     .update(&mut cx, |_, window, _cx| {
-                        for (area, hitbox) in &window.rendered_frame.window_control_hitboxes {
-                            if window.mouse_hit_test.ids.contains(&hitbox.id) {
-                                return Some(*area);
-                            }
-                        }
-                        None
+                        // PeekMD: only the topmost hitbox under the pointer counts, so a
+                        // whole title bar can be a drag area while the tabs and buttons on
+                        // it stay clickable.
+                        let top = window.mouse_hit_test.ids.first().copied()?;
+                        window
+                            .rendered_frame
+                            .window_control_hitboxes
+                            .iter()
+                            .rev()
+                            .find(|(_, hitbox)| hitbox.id == top)
+                            .map(|(area, _)| *area)
                     })
                     .log_err()
                     .unwrap_or(None)

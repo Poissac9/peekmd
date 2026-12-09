@@ -118,6 +118,8 @@ pub struct Tab {
     pub editor: Entity<Editor>,
     /// view picked for this tab; untitled tabs start in the editor so typing works at once
     view: Option<PreviewMode>,
+    /// zoom of this tab only (1.0 = 100%), remembered per file in the session
+    zoom: f32,
     pub preview: Option<Entity<Preview>>,
     md_task: Option<Task<()>>,
     /// a parse is running on the background pool; edits meanwhile set `md_dirty` instead of
@@ -142,7 +144,6 @@ pub struct Workspace {
     pub active: usize,
     pub settings: Settings,
     pub theme: Theme,
-    zoom: f32,
     sidebar: bool,
     sidebar_scroll: gpui::ScrollHandle,
     sidebar_sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
@@ -211,7 +212,7 @@ fn file_title(p: &Option<PathBuf>) -> String {
     p.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
 }
 
-fn same_path(a: &Path, b: &Path) -> bool {
+pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
 }
 
@@ -240,7 +241,6 @@ impl Workspace {
             sidebar_scroll: Default::default(),
             sidebar_sbar: Default::default(),
             view: if session.ui.view_chosen { session.ui.view.unwrap_or(PreviewMode::Preview) } else { PreviewMode::Preview },
-            zoom: session.ui.zoom.unwrap_or(1.0).clamp(0.5, 3.0),
             zen: session.ui.zen,
             tools: session.ui.tools,
             setup_open: !session.ui.setup_closed,
@@ -369,10 +369,10 @@ impl Workspace {
 
     // ------------------------------------------------------------ tabs
 
-    fn editor_config(&self) -> EditorConfig {
+    fn editor_config(&self, zoom: f32) -> EditorConfig {
         EditorConfig {
             font_family: self.settings.font_family.clone().into(),
-            font_size: (self.settings.font_size * self.zoom).clamp(6.0, 72.0),
+            font_size: (self.settings.font_size * zoom).clamp(6.0, 72.0),
             wrap: self.settings.word_wrap,
             line_numbers: self.settings.line_numbers,
             tab_size: self.settings.tab_size.max(1),
@@ -381,7 +381,8 @@ impl Workspace {
     }
 
     pub fn add_tab(&mut self, doc: Document, window: &mut Window, cx: &mut Context<Self>) -> usize {
-        let cfg = self.editor_config();
+        let zoom = doc.path.as_deref().map_or(1.0, |p| self.session.zoom_for(p));
+        let cfg = self.editor_config(zoom);
         let theme = self.theme.clone();
         let base_dir = doc.path.as_ref().and_then(|p| p.parent()).map(Path::to_path_buf);
         let untitled = doc.path.is_none();
@@ -390,7 +391,6 @@ impl Workspace {
         let preview = if editor.read(cx).lang == Lang::Markdown {
             let ui: SharedString = self.settings.ui_font_family.clone().into();
             let code: SharedString = self.settings.font_family.clone().into();
-            let zoom = self.zoom;
             let zen = self.zen;
             let remote = self.settings.remote_images;
             let p = cx.new(|cx| {
@@ -416,6 +416,7 @@ impl Workspace {
         self.tabs.push(Tab {
             editor,
             view: if untitled { Some(PreviewMode::Editor) } else { None },
+            zoom,
             preview,
             md_task: None,
             md_running: false,
@@ -723,7 +724,8 @@ impl Workspace {
             active: self.active,
             recent: self.session.recent.clone(),
             file_views: self.session.file_views.clone(),
-            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), view_chosen: self.view_chosen, zen: self.zen, zoom: Some(self.zoom), tools: self.tools, setup_closed: !self.setup_open },
+            file_zooms: self.session.file_zooms.clone(),
+            ui: UiState { sidebar: Some(self.sidebar), view: Some(self.view), view_chosen: self.view_chosen, zen: self.zen, zoom: None, tools: self.tools, setup_closed: !self.setup_open },
             window: self.window_state.clone(),
         }
     }
@@ -1166,11 +1168,10 @@ impl Workspace {
     }
 
     fn apply_editor_config(&mut self, cx: &mut Context<Self>) {
-        let cfg = self.editor_config();
-        let zoom = self.zoom;
         let zen = self.zen;
         for t in &self.tabs {
-            let cfg = cfg.clone();
+            let cfg = self.editor_config(t.zoom);
+            let zoom = t.zoom;
             t.editor.update(cx, |e, cx| {
                 e.cfg = cfg;
                 cx.notify();
@@ -1219,12 +1220,23 @@ impl Workspace {
         cx.notify();
     }
 
+    /// Zoom of the active tab (1.0 = 100%).
+    fn zoom(&self) -> f32 {
+        self.tabs.get(self.active).map_or(1.0, |t| t.zoom)
+    }
+
+    /// Zoom the active tab only, and remember it for that file.
     fn set_zoom(&mut self, z: f32, cx: &mut Context<Self>) {
-        let z = (z * 10.0).round() / 10.0;
-        self.zoom = z.clamp(0.5, 3.0);
+        let z = ((z * 10.0).round() / 10.0).clamp(0.5, 3.0);
+        let Some(t) = self.tabs.get_mut(self.active) else { return };
+        t.zoom = z;
+        let path = t.editor.read(cx).doc.path.clone();
+        if let Some(p) = path {
+            self.session.remember_zoom(p, z);
+        }
         self.apply_editor_config(cx);
         self.save_session(cx);
-        self.show_toast(format!("Zoom {}%", (self.zoom * 100.0).round()), cx);
+        self.show_toast(format!("Zoom {}%", (z * 100.0).round()), cx);
     }
 
     pub fn show_toast(&mut self, msg: String, cx: &mut Context<Self>) {
@@ -2099,8 +2111,8 @@ impl Workspace {
                     right.push(("tail", "following".into()));
                 }
             }
-            if self.zoom != 1.0 {
-                right.push(("zoom", format!("{}%", (self.zoom * 100.0).round())));
+            if self.zoom() != 1.0 {
+                right.push(("zoom", format!("{}%", (self.zoom() * 100.0).round())));
             }
             right.push(("globe", e.doc.encoding.label().to_string()));
             right.push(("return", e.doc.line_ending.label().to_string()));
@@ -2378,8 +2390,8 @@ impl Render for Workspace {
                 let s = if this.settings.sync_scroll { "on" } else { "off" };
                 this.show_toast(format!("Synced scrolling {s}"), cx);
             }))
-            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom + 0.1, cx)))
-            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.set_zoom(this.zoom - 0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomIn, _, cx| this.set_zoom(this.zoom() + 0.1, cx)))
+            .on_action(cx.listener(|this, _: &ZoomOut, _, cx| this.set_zoom(this.zoom() - 0.1, cx)))
             .on_action(cx.listener(|this, _: &ZoomReset, _, cx| this.set_zoom(1.0, cx)))
             .on_action(cx.listener(|this, _: &ReloadFromDisk, window, cx| {
                 let ix = this.active;
@@ -2421,9 +2433,9 @@ impl Render for Workspace {
                 if ev.modifiers.control {
                     let dy = ev.delta.pixel_delta(px(16.)).y;
                     if dy > px(0.) {
-                        this.set_zoom(this.zoom + 0.1, cx);
+                        this.set_zoom(this.zoom() + 0.1, cx);
                     } else if dy < px(0.) {
-                        this.set_zoom(this.zoom - 0.1, cx);
+                        this.set_zoom(this.zoom() - 0.1, cx);
                     }
                 }
             }))

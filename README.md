@@ -23,8 +23,9 @@ the title bar switch between viewer, source and both side by side, and the last 
 kept. The ⌘ button at the top left opens the command palette (also Ctrl+Shift+P or F1); Esc
 or a click outside closes it. The chevron in the title bar shows the address row and toolbar; Ctrl+B shows the
 sidebar; line numbers are in the palette and Settings. Whatever you open or turn on is
-remembered: tabs, layout (sidebar, view, Zen, zoom, toolbar), window position and size,
-word wrap, line numbers and synced scroll.
+remembered: tabs, layout (sidebar, view, Zen, toolbar), window position and size,
+word wrap, line numbers and synced scroll. Each file keeps its own view (viewer, split or
+editor) and its own zoom, so zooming one file leaves the others as they were.
 
 **Quick setup** is a dialog that appears once, on first run. Esc, the X button or a click
 outside closes it. The wand button at the bottom left of the status bar (or "Quick setup" in

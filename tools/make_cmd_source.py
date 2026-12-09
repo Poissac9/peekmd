@@ -1,10 +1,10 @@
-"""Builds assets/peekmd-source.png: the charcoal document sheet with an orange command-key (U+2318) mark.
+"""Builds assets/peekmd-source.png: the charcoal document sheet with a white command-key (U+2318) mark.
 
 The sheet comes from assets/peekmd-sheet.png (the earlier bolt icon with the bolt and its glow
 painted out). The mark is drawn here as a signed distance field so its strokes are exact:
 a centre square of half-side A whose sides run on into four loops of radius R, stroke W.
-Fill: the same orange gradient as before, #FFA25A top-left to #FF6A1A bottom-right, with a
-soft orange glow behind it on the sheet.
+Fill: white with a faint cool-grey shade, #FFFFFF top-left to #E4E6EA bottom-right, with a
+soft white glow behind it on the sheet.
 
 Run: python tools/make_cmd_source.py && python tools/make_icon.py
 """
@@ -36,21 +36,21 @@ mask = np.clip(W / 2 - d + 0.5, 0, 1)  # 1 px anti-aliased edge
 # diagonal gradient across the mark's box
 ext = L + R + W / 2
 t = np.clip(((xs - (CX - ext)) + (ys - (CY - ext))) / (4 * ext), 0, 1)[..., None]
-c0, c1 = np.array([255, 162, 90.0]), np.array([255, 106, 26.0])
+c0, c1 = np.array([255, 255, 255.0]), np.array([228, 230, 234.0])
 col = c0 * (1 - t) + c1 * t
 # faint top-left highlight inside the strokes
-col = col + (1 - t) * 18
+col = col + 0
 
 base = np.asarray(sheet).astype(np.float64)
 rgb, alpha = base[..., :3], base[..., 3:]
 
-# glow: blurred mark, orange, screened onto the sheet
+# glow: blurred mark, white, screened onto the sheet
 m_img = Image.fromarray((mask * 255).astype(np.uint8))
 glow = np.asarray(m_img.filter(ImageFilter.GaussianBlur(70))).astype(np.float64)[..., None] / 255
 glow2 = np.asarray(m_img.filter(ImageFilter.GaussianBlur(22))).astype(np.float64)[..., None] / 255
-g = np.clip(glow * 0.55 + glow2 * 0.25, 0, 1)
-orange = np.array([255, 110, 30.0])
-rgb = 255 - (255 - rgb) * (1 - g * orange / 255 * 0.9)
+g = np.clip(glow * 0.22 + glow2 * 0.12, 0, 1)
+tint = np.array([235, 238, 245.0])
+rgb = 255 - (255 - rgb) * (1 - g * tint / 255 * 0.9)
 
 m = mask[..., None]
 rgb = rgb * (1 - m) + np.clip(col, 0, 255) * m

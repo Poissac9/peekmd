@@ -157,11 +157,11 @@ gpui-component's scrollbar, and Microsoft's scroll-controls guidance (WinUI over
 
 ### App icon
 
-A charcoal document sheet with an orange command-key mark (⌘). `assets/peekmd-sheet.png` is the
+A charcoal document sheet with a white command-key mark (⌘). `assets/peekmd-sheet.png` is the
 blank sheet: the earlier GPT Image 2.6 Flare Edit icon (prompt in `tools/icon_prompt.md`) with
 its bolt and glow painted out. `tools/make_cmd_source.py` draws the ⌘ on it as a signed
-distance field (exact strokes, 1 px anti-aliased edge), fills it with the same orange gradient
-(#FFA25A top-left to #FF6A1A bottom-right) and adds a soft orange glow, writing
+distance field (exact strokes, 1 px anti-aliased edge), fills it white with a faint
+cool-grey shade (#FFFFFF top-left to #E4E6EA bottom-right) and adds a soft white glow, writing
 `assets/peekmd-source.png`. `tools/make_icon.py` crops that to the visible pixels, centres it
 on a square transparent canvas so the document fills the icon edge to edge (no tile, like the
 other Windows 11 app icons), and writes `assets/peekmd.ico` (16 to 256 px, sharpened at 48 px

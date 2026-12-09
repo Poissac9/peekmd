@@ -54,6 +54,8 @@ pub struct Session {
     pub window: Option<WindowState>,
     /// view (editor / split / viewer) last used for each file, most recent first
     pub file_views: Vec<(PathBuf, crate::settings::PreviewMode)>,
+    /// zoom of each file that is not at 100%, most recent first
+    pub file_zooms: Vec<(PathBuf, f32)>,
 }
 
 pub fn session_path() -> PathBuf {
@@ -86,6 +88,19 @@ impl Session {
         self.file_views.retain(|(q, _)| q != &p);
         self.file_views.insert(0, (p, v));
         self.file_views.truncate(500);
+    }
+
+    /// Remember a file's zoom; 100% is the default, so it just forgets the file.
+    pub fn remember_zoom(&mut self, p: PathBuf, z: f32) {
+        self.file_zooms.retain(|(q, _)| !crate::workspace::same_path(q, &p));
+        if (z - 1.0).abs() > 0.001 {
+            self.file_zooms.insert(0, (p, z));
+            self.file_zooms.truncate(500);
+        }
+    }
+
+    pub fn zoom_for(&self, p: &std::path::Path) -> f32 {
+        self.file_zooms.iter().find(|(q, _)| crate::workspace::same_path(q, p)).map_or(1.0, |(_, z)| z.clamp(0.5, 3.0))
     }
 
     pub fn push_recent(&mut self, p: PathBuf) {

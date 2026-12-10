@@ -55,6 +55,8 @@ pub(crate) struct DirectXDevices {
 /// vsync thread swaps it in (through the existing device-lost path) right after the first
 /// frames. Set PEEKMD_NO_WARP_START=1 to start directly on the hardware device.
 pub(crate) static WARP_ACTIVE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set while the windows move from the WARP device to the hardware one.
+pub(crate) static SWAPPING_TO_HARDWARE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 static HW_DEVICES: std::sync::Mutex<Option<DirectXDevices>> = std::sync::Mutex::new(None);
 
 pub(crate) fn take_hardware_devices() -> Option<DirectXDevices> {
@@ -82,6 +84,11 @@ impl DirectXDevices {
                 // the WARP one must not queue behind a slow driver load.
                 let _ = std::thread::Builder::new().name("d3d-hw-init".into()).spawn(|| {
                     if let Ok(d) = DirectXDevices::new() {
+                        let t = std::time::Instant::now();
+                        super::directx_renderer::warm_up_device(&d).log_err();
+                        if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() {
+                            eprintln!("[gpui] hardware device warmed up in {:?}", t.elapsed());
+                        }
                         if let Ok(mut slot) = HW_DEVICES.lock() {
                             *slot = Some(d);
                         }

@@ -1236,6 +1236,10 @@ impl WindowsWindowInner {
             force_render,
         });
         super::util::peek_trace("draw", t0.elapsed().as_micros() as usize);
+        let uncloak = std::mem::take(&mut self.state.borrow_mut().cloaked);
+        if uncloak {
+            super::util::set_dwm_cloak(handle, false);
+        }
         self.state.borrow_mut().callbacks.request_frame = Some(request_frame);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };
         Some(0)

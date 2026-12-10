@@ -53,6 +53,8 @@ pub struct WindowsWindowState {
     pub click_state: ClickState,
     pub current_cursor: Option<HCURSOR>,
     pub nc_button_pressed: Option<u32>,
+    /// PeekMD: cloaked until the first frame is drawn
+    pub cloaked: bool,
 
     pub display: WindowsDisplay,
     fullscreen: Option<StyleAndBounds>,
@@ -139,6 +141,7 @@ impl WindowsWindowState {
             click_state,
             current_cursor,
             nc_button_pressed,
+            cloaked: false,
             display,
             fullscreen,
             initial_placement,
@@ -484,6 +487,8 @@ impl WindowsWindow {
         )?;
         tr("placement");
         if params.show {
+            set_dwm_cloak(hwnd, true);
+            this.state.borrow_mut().cloaked = true;
             unsafe { SetWindowPlacement(hwnd, &placement)? };
             tr("SetWindowPlacement");
         } else {

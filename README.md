@@ -70,6 +70,7 @@ the palette) opens it again. Each switch does one thing and can be turned off ag
   - clickable links and heading anchors; bare `https://` and `www.` addresses become links
   - select text with the mouse (double-click a word, triple-click a paragraph) and copy it
   - right-click menu in the viewer: Copy, Select all, Open/Copy link, Open image, Copy image
+  - right-click menu in the editor: Cut, Copy, Paste, Select all, Delete, Undo, Redo
     (as a bitmap and PNG, so it pastes into Paint, Word, browsers and chat apps), Copy image
     address
   - arrow keys, Page Up/Down, Space and Home/End scroll the viewer

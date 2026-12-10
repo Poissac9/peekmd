@@ -303,9 +303,17 @@ fn open_window_with(
         ..Default::default()
     };
     bench::note("open_window_start_ms_since_main", bench::since_main());
+    // restoring a session into an empty window: show nothing until the tab in front is ready
+    let hold = restore && settings.restore_session && !session.tabs.is_empty() && docs.is_empty() && late.is_empty();
     let res = cx.open_window(opts, move |window, cx| {
         bench::note("hwnd_ready_ms_since_main", bench::since_main());
-        let ws = cx.new(|cx| Workspace::new(docs, settings, session, window, cx));
+        let ws = cx.new(|cx| {
+            let mut ws = Workspace::new(docs, settings, session, window, cx);
+            if hold {
+                ws.hold_first_paint = Some(std::time::Instant::now());
+            }
+            ws
+        });
         bench::note("workspace_built_ms_since_main", bench::since_main());
         let weak = ws.downgrade();
         window.on_window_should_close(cx, move |window, cx| weak.update(cx, |ws, cx| ws.prepare_close(window, cx)).unwrap_or(true));

@@ -221,6 +221,8 @@ pub struct Editor {
     /// set when the doc is a mapped file being converted into a rope
     pub converting: bool,
     last_click: Option<(Instant, usize)>,
+    /// right-click menu, at this window position
+    menu: Option<Point<Pixels>>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -275,6 +277,7 @@ impl Editor {
             status: None,
             converting: false,
             last_click: None,
+            menu: None,
         };
         e.schedule_highlight(cx, Duration::ZERO);
         e
@@ -1390,6 +1393,7 @@ impl EntityInputHandler for Editor {
 
 impl Render for Editor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let menu = self.render_menu(cx);
         let mut ctx = gpui::KeyContext::new_with_defaults();
         ctx.add("Editor");
         if self.is_read_only() {
@@ -1445,11 +1449,77 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &MoveLineDown, _, cx| e.move_line(false, cx)))
             .on_action(cx.listener(|e, _: &ToggleFollow, _, cx| e.toggle_follow(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(EditorElement { editor: cx.entity() })
+            .children(menu)
+    }
+}
+
+impl Editor {
+    /// Right-click: a click outside the selection moves the caret there first, like other
+    /// Windows editors, then the menu opens.
+    fn right_click(&mut self, ev: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus);
+        if let Some(lay) = self.layout.clone() {
+            if !lay.scrollbar.contains(&ev.position) {
+                let x = ev.position.x - lay.text_x + self.scroll_x;
+                let y = ev.position.y - lay.bounds.top();
+                let off = self.offset_for_point(x, y);
+                let r = self.sel.range();
+                if self.sel.is_empty() || off < r.start || off > r.end {
+                    self.sel = Selection::new(off, off);
+                    cx.emit(EditorEvent::SelectionChanged);
+                }
+            }
+        }
+        self.menu = Some(ev.position);
+        cx.notify();
+    }
+
+    fn render_menu(&self, cx: &mut Context<Self>) -> Option<gpui::AnyElement> {
+        use crate::menu;
+        let pos = self.menu?;
+        let w = cx.weak_entity();
+        let editable = !self.is_read_only();
+        let has_sel = !self.sel.is_empty();
+        let can_paste = editable && cx.read_from_clipboard().and_then(|i| i.text()).is_some_and(|t| !t.is_empty());
+        let can_undo = editable && self.doc.undo.can_undo();
+        let can_redo = editable && self.doc.undo.can_redo();
+        let on = |f: fn(&mut Editor, &mut Window, &mut Context<Editor>)| {
+            let w = w.clone();
+            move |window: &mut Window, cx: &mut App| {
+                w.update(cx, |e, cx| f(e, window, cx)).ok();
+            }
+        };
+        let entries = vec![
+            menu::Entry::Icons(vec![
+                menu::icon_button("scissors", editable && has_sel, on(|e, w, cx| e.cut(&Cut, w, cx))),
+                menu::icon_button("copy", has_sel, on(|e, w, cx| e.copy(&Copy, w, cx))),
+                menu::icon_button("paste", can_paste, on(|e, w, cx| e.paste(&Paste, w, cx))),
+                menu::icon_button("select-all", true, on(|e, w, cx| e.select_all(&SelectAll, w, cx))),
+                menu::icon_button("trash", editable && has_sel, on(|e, w, cx| e.delete(&Delete, w, cx))),
+            ]),
+            menu::Entry::Separator,
+            menu::item("scissors", "Cut", "Ctrl+X", editable && has_sel, on(|e, w, cx| e.cut(&Cut, w, cx))),
+            menu::item("copy", "Copy", "Ctrl+C", has_sel, on(|e, w, cx| e.copy(&Copy, w, cx))),
+            menu::item("paste", "Paste", "Ctrl+V", can_paste, on(|e, w, cx| e.paste(&Paste, w, cx))),
+            menu::item("select-all", "Select all", "Ctrl+A", true, on(|e, w, cx| e.select_all(&SelectAll, w, cx))),
+            menu::Entry::Separator,
+            menu::item("undo", "Undo", "Ctrl+Z", can_undo, on(|e, w, cx| e.undo(&Undo, w, cx))),
+            menu::item("redo", "Redo", "Ctrl+Y", can_redo, on(|e, w, cx| e.redo(&Redo, w, cx))),
+        ];
+        let dismiss: menu::Handler = Rc::new(move |_, cx| {
+            w.update(cx, |e, cx| {
+                e.menu = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        Some(menu::render("editor-menu", &self.theme, pos, 250., entries, dismiss))
     }
 }
 

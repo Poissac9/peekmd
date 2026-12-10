@@ -192,6 +192,12 @@ pub struct Workspace {
     /// Files dragged over the window: blurred copy of the window behind the drop card.
     drop: DropState,
     test_drop_started: bool,
+    /// Start-up with a session to restore: draw only the empty window (no placeholder tab,
+    /// no blank viewer) until the tab in front can be shown whole, for at most 700 ms.
+    pub hold_first_paint: Option<Instant>,
+    restore_done: bool,
+    /// while restoring, tabs are parsed after the loop (the one in front first)
+    defer_md: bool,
     pub warm_probe: Option<(u64, PathBuf)>,
     last_title: String,
     _tasks: Vec<Task<()>>,
@@ -288,6 +294,9 @@ impl Workspace {
             last_recovery: Instant::now(),
             drop: DropState::None,
             test_drop_started: false,
+            hold_first_paint: None,
+            restore_done: false,
+            defer_md: false,
             warm_probe: None,
             last_title: String::new(),
             _tasks: Vec::new(),
@@ -453,7 +462,9 @@ impl Workspace {
         let ix = self.tabs.len() - 1;
         self.active = ix;
         self.apply_file_view(cx);
-        self.schedule_md(ix, Duration::ZERO, cx);
+        if !self.defer_md {
+            self.schedule_md(ix, Duration::ZERO, cx);
+        }
         cx.notify();
         ix
     }
@@ -860,6 +871,8 @@ impl Workspace {
                 // files given on the command line stay in front; session tabs join them
                 let had_files = this.tabs.iter().any(|t| t.editor.read(cx).doc.path.is_some());
                 let keep = this.active;
+                let first_new = this.tabs.len();
+                this.defer_md = true;
                 for (doc, rec, cursor, top, view_line) in docs {
                     let path = doc.path.clone();
                     if let Some(p) = &path {
@@ -874,9 +887,16 @@ impl Workspace {
                         this.watch(p);
                     }
                 }
+                this.defer_md = false;
                 this.active = if had_files { keep.min(this.tabs.len().saturating_sub(1)) } else { active.min(this.tabs.len().saturating_sub(1)) };
+                // parse the tab in front first; the others follow once it has had the CPU
+                for ix in first_new..this.tabs.len() {
+                    let delay = if ix == this.active { Duration::ZERO } else { Duration::from_millis(120) };
+                    this.schedule_md(ix, delay, cx);
+                }
                 // the tab in front shows its own view and sidebar, not the last restored tab's
                 this.apply_file_view(cx);
+                this.restore_done = true;
                 this.focus_editor(window, cx);
                 cx.notify();
             })
@@ -1259,6 +1279,18 @@ impl Workspace {
         cx.notify();
     }
 
+    /// The restored tab in front has what it shows: its text, or in the viewer its parsed page.
+    fn front_tab_ready(&self, cx: &App) -> bool {
+        if !self.restore_done {
+            return false;
+        }
+        let Some(tab) = self.tabs.get(self.active) else { return true };
+        match &tab.preview {
+            Some(p) if self.view != PreviewMode::Editor => p.read(cx).parsed,
+            _ => true,
+        }
+    }
+
     /// Word wrap of the active tab.
     fn active_wrap(&self) -> bool {
         self.tabs.get(self.active).and_then(|t| t.wrap).unwrap_or(self.settings.word_wrap)
@@ -1627,6 +1659,10 @@ impl Workspace {
                     .pl(px(10.))
                     .pr(px(6.))
                     .max_w(px(220.))
+                    // many tabs share the strip: each shrinks (name ellipsized) down to a
+                    // short stub instead of pushing the last tabs out of view
+                    .flex_shrink()
+                    .min_w(px(if active { 96. } else { 58. }))
                     .rounded(px(8.))
                     .text_size(px(14.))
                     .when(active, |d| d.bg(t.tab_bg).border_1().border_color(t.tab_border).text_color(t.text))
@@ -1637,8 +1673,8 @@ impl Workspace {
                         this.tab_menu = Some((ix, ev.position));
                         cx.notify();
                     }))
-                    .child(icon(ico, t.folder, 15.))
-                    .child(div().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(name)))
+                    .child(div().flex_none().child(icon(ico, t.folder, 15.)))
+                    .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(name)))
                     .child(
                         div()
                             .id(("tab-close", ix))
@@ -2436,6 +2472,14 @@ impl Render for Workspace {
             self.test_drop_started = true;
             crate::trace::start_test_drop(window, cx);
         }
+        if let Some(since) = self.hold_first_paint {
+            if self.front_tab_ready(cx) || since.elapsed() > Duration::from_millis(700) {
+                self.hold_first_paint = None;
+            } else {
+                window.request_animation_frame();
+                return div().id("workspace").size_full().bg(self.theme.window_bg).into_any_element();
+            }
+        }
         let drop_layer = self.render_drop(window, cx);
         let t = self.theme.clone();
         let zen = self.zen;
@@ -2728,7 +2772,7 @@ impl Render for Workspace {
                 ),
             );
         }
-        root
+        root.into_any_element()
     }
 }
 

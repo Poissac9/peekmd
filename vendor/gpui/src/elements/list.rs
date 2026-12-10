@@ -622,31 +622,47 @@ impl StateInner {
                 if *has_measured {
                     return;
                 }
-                *has_measured = true;
             }
         }
 
-        let mut cursor = self.items.cursor::<Count>(());
+        let cursor = self.items.cursor::<Count>(());
         let available_item_space = size(
             AvailableSpace::Definite(available_width),
             AvailableSpace::MinContent,
         );
 
+        // PeekMD: measure for a few milliseconds per frame and carry on in the next frames,
+        // so a long document never blocks a frame (opening one used to freeze the window
+        // for the whole measuring pass). Unmeasured items count with the average height
+        // until they are reached.
+        let started = std::time::Instant::now();
+        let budget = std::time::Duration::from_millis(6);
         let mut measured_items = Vec::default();
+        let mut unmeasured_left = false;
+        let mut out_of_time = false;
 
         for (ix, item) in cursor.enumerate() {
-            let size = item.size().unwrap_or_else(|| {
-                let mut element = render_item(ix, window, cx);
-                element.layout_as_root(available_item_space, window, cx)
-            });
-
-            measured_items.push(ListItem::Measured {
-                size,
-                focus_handle: item.focus_handle(),
-            });
+            match item.size() {
+                Some(size) => measured_items.push(ListItem::Measured { size, focus_handle: item.focus_handle() }),
+                None if out_of_time => {
+                    unmeasured_left = true;
+                    measured_items.push(item.clone());
+                }
+                None => {
+                    let mut element = render_item(ix, window, cx);
+                    let size = element.layout_as_root(available_item_space, window, cx);
+                    measured_items.push(ListItem::Measured { size, focus_handle: item.focus_handle() });
+                    out_of_time = started.elapsed() >= budget;
+                }
+            }
         }
 
         self.items = SumTree::from_iter(measured_items, ());
+        if unmeasured_left {
+            window.request_animation_frame();
+        } else if let ListMeasuringBehavior::Measure(has_measured) = &mut self.measuring_behavior {
+            *has_measured = true;
+        }
     }
 
     fn layout_items(

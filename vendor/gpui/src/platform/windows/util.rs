@@ -164,6 +164,16 @@ pub(crate) fn configure_dwm_dark_mode(hwnd: HWND, appearance: WindowAppearance) 
     }
 }
 
+/// PeekMD patch: hide a window from the screen (it stays shown, so it still lays out and
+/// draws) until its first frame is on its surface. Without this the window appeared
+/// see-through for a moment before its first frame.
+pub(crate) fn set_dwm_cloak(hwnd: HWND, cloak: bool) {
+    let value: BOOL = cloak.into();
+    unsafe {
+        DwmSetWindowAttribute(hwnd, DWMWA_CLOAK, &value as *const _ as _, std::mem::size_of::<BOOL>() as u32).log_err();
+    }
+}
+
 #[inline]
 pub(crate) fn logical_point(x: f32, y: f32, scale_factor: f32) -> Point<Pixels> {
     Point {

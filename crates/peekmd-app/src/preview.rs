@@ -80,6 +80,8 @@ const LINE_STEP: f32 = 40.;
 pub struct Preview {
     pub doc: Arc<MdDoc>,
     pub list: ListState,
+    /// a parsed document has been set at least once
+    pub parsed: bool,
     pub version: u64,
     pub base_dir: Option<PathBuf>,
     pub theme: Theme,
@@ -143,6 +145,7 @@ impl Preview {
             doc: Arc::new(MdDoc::default()),
             list,
             version: 0,
+            parsed: false,
             base_dir: None,
             theme,
             ui_font,
@@ -183,6 +186,7 @@ impl Preview {
         let prev = std::mem::replace(&mut self.doc, doc);
         cx.background_spawn(async move { drop(prev) }).detach();
         self.version = version;
+        self.parsed = true;
         if old_n > 0 || new_n > 0 {
             self.splice_keep_top(prefix..prefix + old_n, new_n);
         }

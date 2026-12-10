@@ -1075,6 +1075,7 @@ fn swap_gpu_devices(
 ) {
     let t = std::time::Instant::now();
     *directx_devices = new_devices;
+    super::directx_devices::SWAPPING_TO_HARDWARE.store(true, std::sync::atomic::Ordering::Release);
     unsafe {
         SendMessageW(
             platform_window,
@@ -1099,6 +1100,7 @@ fn swap_gpu_devices(
             }
         }
     }
+    super::directx_devices::SWAPPING_TO_HARDWARE.store(false, std::sync::atomic::Ordering::Release);
     if std::env::var_os("PEEKMD_TRACE_STARTUP").is_some() {
         eprintln!("[gpui] swapped WARP -> hardware device in {:?}", t.elapsed());
     }

@@ -19,7 +19,15 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
    - The vsync thread checks `take_hardware_devices()`. When the hardware device is ready,
      it calls `swap_gpu_devices()`, which reuses gpui's own device-lost recovery path
      (`WM_GPUI_GPU_DEVICE_LOST`, `handle_gpu_lost`, per-window `DEVICE_LOST` and forced redraw).
-   - The swap costs one stall of 28–70 ms, usually before the user has done anything.
+   - The swap reuses the device-lost path. With 7 restored tabs it measured 150–340 ms,
+     most of it the driver setting up its first swap chain, and the window went
+     see-through for a moment. Now:
+     - `warm_up_device()` (`directx_renderer.rs`) builds a throwaway swap chain, render
+       targets and shaders on the `d3d-hw-init` thread first, so the driver does that
+       setup there. The swap then measured 34–70 ms.
+     - While `SWAPPING_TO_HARDWARE` is set, the renderer keeps its DirectComposition
+       target, which still shows the last WARP frame. It attaches the new swap chain only
+       after that chain's first `Present`, after `Flush` and `DwmFlush`.
    - `PEEKMD_NO_WARP_START=1` turns this off.
 3. **Adapter preference.** Adapters are enumerated with
    `EnumAdapterByGpuPreference(MINIMUM_POWER)`, so laptops use the integrated GPU and do not
@@ -77,6 +85,13 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
     on to `DefWindowProc` afterwards. Before, any handler that marked it handled (the
     workspace's focus handler did) cancelled it, so the window could not be dragged or
     maximized with a double-click on the title bar.
+13. **Measure-all in slices** (`elements/list.rs`). `layout_all_items` measures items for
+    up to 6 ms per frame and asks for another frame until every item is measured, instead
+    of measuring all of them in one frame. Unmeasured items count at the average height
+    until then.
+14. **Cloaked until the first frame** (`platform/windows/{window,events,util}.rs`). A new
+    window is cloaked (`DWMWA_CLOAK`) before it is shown and uncloaked after its first
+    `draw_window`. Before, the window was see-through for a moment before its first frame.
 
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

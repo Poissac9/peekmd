@@ -44,6 +44,8 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
+    /// PeekMD: the new swap chain goes on screen after its first finished frame
+    attach_on_present: bool,
     font_info: &'static FontInfo,
 }
 
@@ -123,6 +125,26 @@ impl DirectXRendererDevices {
     }
 }
 
+/// PeekMD patch: make the hardware driver do its one-time setup on the calling (helper)
+/// thread. The first swap chain, render targets and shaders on a new D3D11 device cost
+/// 130-190 ms in the driver; done here, switching the windows over to this device later
+/// takes a few milliseconds on the UI thread instead of freezing the window.
+pub(crate) fn warm_up_device(directx_devices: &DirectXDevices) -> Result<()> {
+    let devices = DirectXRendererDevices::new(directx_devices, false)?;
+    let mut devices = devices;
+    let resources = DirectXResources::new(&devices, 256, 256, HWND::default(), false)?;
+    let mut resources = resources;
+    let _globals = DirectXGlobalElements::new(&devices.device)?;
+    let _pipelines = DirectXRenderPipelines::new(&devices.device)?;
+    unsafe {
+        ManuallyDrop::drop(&mut resources);
+        devices.device_context.ClearState();
+        devices.device_context.Flush();
+        ManuallyDrop::drop(&mut devices);
+    }
+    Ok(())
+}
+
 impl DirectXRenderer {
     pub(crate) fn new(
         hwnd: HWND,
@@ -172,6 +194,7 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
+            attach_on_present: false,
             font_info: Self::get_font_info(),
         })
     }
@@ -212,7 +235,19 @@ impl DirectXRenderer {
     #[inline]
     fn present(&mut self) -> Result<()> {
         let result = unsafe { self.resources.swap_chain.Present(0, DXGI_PRESENT(0)) };
-        result.ok().context("Presenting swap chain failed")
+        result.ok().context("Presenting swap chain failed")?;
+        if std::mem::take(&mut self.attach_on_present) {
+            // the presented frame must be finished and picked up by DWM before the visual
+            // switches to it, or the window shows nothing (see-through) for a refresh
+            unsafe {
+                self.devices.device_context.Flush();
+                windows::Win32::Graphics::Dwm::DwmFlush().log_err();
+            }
+            if let Some(composition) = &self.direct_composition {
+                composition.set_swap_chain(&self.resources.swap_chain)?;
+            }
+        }
+        Ok(())
     }
 
     pub(crate) fn handle_device_lost(&mut self, directx_devices: &DirectXDevices) {
@@ -234,6 +269,12 @@ impl DirectXRenderer {
 
     fn handle_device_lost_impl(&mut self, directx_devices: &DirectXDevices) -> Result<()> {
         let disable_direct_composition = self.direct_composition.is_none();
+        // PeekMD patch: moving from the WARP start-up device to the hardware one (nothing was
+        // lost) keeps the window's composition target, which still shows the last WARP frame,
+        // and puts the new swap chain on it only after its first frame is presented. Dropping
+        // the target first left the window black until the next frame.
+        let keep_composition = !disable_direct_composition
+            && super::directx_devices::SWAPPING_TO_HARDWARE.load(std::sync::atomic::Ordering::Acquire);
 
         unsafe {
             #[cfg(debug_assertions)]
@@ -251,7 +292,9 @@ impl DirectXRenderer {
                 .context("Failed to report live objects after device lost")
                 .log_err();
 
-            drop(self.direct_composition.take());
+            if !keep_composition {
+                drop(self.direct_composition.take());
+            }
             ManuallyDrop::drop(&mut self.devices);
         }
 
@@ -269,6 +312,9 @@ impl DirectXRenderer {
 
         let direct_composition = if disable_direct_composition {
             None
+        } else if keep_composition {
+            self.attach_on_present = true;
+            self.direct_composition.take()
         } else {
             let composition =
                 DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;

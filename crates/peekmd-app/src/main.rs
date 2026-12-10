@@ -303,14 +303,18 @@ fn open_window_with(
         ..Default::default()
     };
     bench::note("open_window_start_ms_since_main", bench::since_main());
-    // restoring a session into an empty window: show nothing until the tab in front is ready
-    let hold = restore && settings.restore_session && !session.tabs.is_empty() && docs.is_empty() && late.is_empty();
+    // keep the new window off screen until the tab in front can be shown whole (its text, or
+    // its parsed page in the viewer), so it appears complete instead of building up
+    let hold = restore && late.is_empty();
+    let will_restore = restore && settings.restore_session && !session.tabs.is_empty();
+    gpui::PEEKMD_HOLD_REVEAL.store(hold, std::sync::atomic::Ordering::Release);
     let res = cx.open_window(opts, move |window, cx| {
         bench::note("hwnd_ready_ms_since_main", bench::since_main());
         let ws = cx.new(|cx| {
             let mut ws = Workspace::new(docs, settings, session, window, cx);
             if hold {
                 ws.hold_first_paint = Some(std::time::Instant::now());
+                ws.restore_done = !will_restore;
             }
             ws
         });

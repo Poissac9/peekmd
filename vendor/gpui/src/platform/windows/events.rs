@@ -1236,8 +1236,28 @@ impl WindowsWindowInner {
             force_render,
         });
         super::util::peek_trace("draw", t0.elapsed().as_micros() as usize);
-        let uncloak = std::mem::take(&mut self.state.borrow_mut().cloaked);
+        // PeekMD: reveal a cloaked window once two frames drawn after the app's hold have been
+        // presented; with one, DWM could still show the earlier (empty) frame for a refresh
+        let uncloak = {
+            let mut st = self.state.borrow_mut();
+            if st.cloaked && !crate::PEEKMD_HOLD_REVEAL.load(std::sync::atomic::Ordering::Acquire) {
+                st.reveal_frames += 1;
+                if st.reveal_frames >= 2 {
+                    st.cloaked = false;
+                }
+                !st.cloaked
+            } else {
+                false
+            }
+        };
         if uncloak {
+            // the frames must be finished and composed before the window shows; else DWM can
+            // still show the earlier, empty frame for a refresh
+            self.state.borrow().renderer.wait_for_gpu();
+            unsafe {
+                windows::Win32::Graphics::Dwm::DwmFlush().log_err();
+                windows::Win32::Graphics::Dwm::DwmFlush().log_err();
+            }
             super::util::set_dwm_cloak(handle, false);
         }
         self.state.borrow_mut().callbacks.request_frame = Some(request_frame);

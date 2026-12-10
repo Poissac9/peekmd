@@ -55,6 +55,7 @@ pub struct WindowsWindowState {
     pub nc_button_pressed: Option<u32>,
     /// PeekMD: cloaked until the first frame is drawn
     pub cloaked: bool,
+    pub reveal_frames: u8,
 
     pub display: WindowsDisplay,
     fullscreen: Option<StyleAndBounds>,
@@ -142,6 +143,7 @@ impl WindowsWindowState {
             current_cursor,
             nc_button_pressed,
             cloaked: false,
+            reveal_frames: 0,
             display,
             fullscreen,
             initial_placement,

@@ -192,10 +192,10 @@ pub struct Workspace {
     /// Files dragged over the window: blurred copy of the window behind the drop card.
     drop: DropState,
     test_drop_started: bool,
-    /// Start-up with a session to restore: draw only the empty window (no placeholder tab,
-    /// no blank viewer) until the tab in front can be shown whole, for at most 700 ms.
+    /// Start-up: the window stays off screen (gpui keeps it cloaked) until the tab in front
+    /// can be shown whole, for at most 700 ms, so it appears complete instead of building up.
     pub hold_first_paint: Option<Instant>,
-    restore_done: bool,
+    pub restore_done: bool,
     /// while restoring, tabs are parsed after the loop (the one in front first)
     defer_md: bool,
     pub warm_probe: Option<(u64, PathBuf)>,
@@ -2475,6 +2475,7 @@ impl Render for Workspace {
         if let Some(since) = self.hold_first_paint {
             if self.front_tab_ready(cx) || since.elapsed() > Duration::from_millis(700) {
                 self.hold_first_paint = None;
+                gpui::PEEKMD_HOLD_REVEAL.store(false, std::sync::atomic::Ordering::Release);
             } else {
                 window.request_animation_frame();
                 return div().id("workspace").size_full().bg(self.theme.window_bg).into_any_element();

@@ -44,8 +44,6 @@ pub(crate) struct DirectXRenderer {
     globals: DirectXGlobalElements,
     pipelines: DirectXRenderPipelines,
     direct_composition: Option<DirectComposition>,
-    /// PeekMD: the new swap chain goes on screen after its first finished frame
-    attach_on_present: bool,
     font_info: &'static FontInfo,
 }
 
@@ -96,6 +94,8 @@ struct DirectComposition {
     comp_device: IDCompositionDevice,
     comp_target: IDCompositionTarget,
     comp_visual: IDCompositionVisual,
+    /// PeekMD: a swap chain layered above `comp_visual`'s, and frames presented to it so far
+    layer: Option<(IDCompositionVisual, u32)>,
 }
 
 impl DirectXRendererDevices {
@@ -194,7 +194,6 @@ impl DirectXRenderer {
             globals,
             pipelines,
             direct_composition,
-            attach_on_present: false,
             font_info: Self::get_font_info(),
         })
     }
@@ -233,19 +232,41 @@ impl DirectXRenderer {
     }
 
     #[inline]
+    /// PeekMD: block (at most 150 ms) until the GPU has finished everything submitted so
+    /// far, so the frame just presented is really there before the window is revealed.
+    pub(crate) fn wait_for_gpu(&self) {
+        unsafe {
+            let ctx = &self.devices.device_context;
+            let desc = D3D11_QUERY_DESC { Query: D3D11_QUERY_EVENT, MiscFlags: 0 };
+            let mut query = None;
+            if self.devices.device.CreateQuery(&desc, Some(&mut query)).is_err() {
+                return;
+            }
+            let Some(query) = query else { return };
+            ctx.End(&query);
+            ctx.Flush();
+            let start = std::time::Instant::now();
+            loop {
+                let mut done: i32 = 0;
+                let ok = ctx.GetData(
+                    &query,
+                    Some(&mut done as *mut _ as *mut std::ffi::c_void),
+                    std::mem::size_of::<i32>() as u32,
+                    0,
+                );
+                if ok.is_err() || done != 0 || start.elapsed() > std::time::Duration::from_millis(150) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+        }
+    }
+
     fn present(&mut self) -> Result<()> {
         let result = unsafe { self.resources.swap_chain.Present(0, DXGI_PRESENT(0)) };
         result.ok().context("Presenting swap chain failed")?;
-        if std::mem::take(&mut self.attach_on_present) {
-            // the presented frame must be finished and picked up by DWM before the visual
-            // switches to it, or the window shows nothing (see-through) for a refresh
-            unsafe {
-                self.devices.device_context.Flush();
-                windows::Win32::Graphics::Dwm::DwmFlush().log_err();
-            }
-            if let Some(composition) = &self.direct_composition {
-                composition.set_swap_chain(&self.resources.swap_chain)?;
-            }
+        if let Some(composition) = &mut self.direct_composition {
+            composition.layer_presented();
         }
         Ok(())
     }
@@ -271,8 +292,9 @@ impl DirectXRenderer {
         let disable_direct_composition = self.direct_composition.is_none();
         // PeekMD patch: moving from the WARP start-up device to the hardware one (nothing was
         // lost) keeps the window's composition target, which still shows the last WARP frame,
-        // and puts the new swap chain on it only after its first frame is presented. Dropping
-        // the target first left the window black until the next frame.
+        // and layers the new swap chain above it: until the new chain's first frame reaches
+        // the screen the old one shows through. Dropping the target first, or swapping the
+        // visual's content, could leave the window see-through for a frame.
         let keep_composition = !disable_direct_composition
             && super::directx_devices::SWAPPING_TO_HARDWARE.load(std::sync::atomic::Ordering::Acquire);
 
@@ -313,8 +335,11 @@ impl DirectXRenderer {
         let direct_composition = if disable_direct_composition {
             None
         } else if keep_composition {
-            self.attach_on_present = true;
-            self.direct_composition.take()
+            let mut composition = self.direct_composition.take();
+            if let Some(c) = &mut composition {
+                c.layer_swap_chain(&resources.swap_chain)?;
+            }
+            composition
         } else {
             let composition =
                 DirectComposition::new(devices.dxgi_device.as_ref().unwrap(), self.hwnd)?;
@@ -858,7 +883,34 @@ impl DirectComposition {
             comp_device,
             comp_target,
             comp_visual,
+            layer: None,
         })
+    }
+
+    /// PeekMD patch: show `swap_chain` in a child visual above the current content. Until
+    /// its first frame reaches the screen the child is empty (transparent) and the old frame
+    /// shows through it, so the window is never see-through during the switch.
+    pub fn layer_swap_chain(&mut self, swap_chain: &IDXGISwapChain1) -> Result<()> {
+        unsafe {
+            let visual = self.comp_device.CreateVisual()?;
+            visual.SetContent(swap_chain)?;
+            self.comp_visual.AddVisual(&visual, true, None)?;
+            self.comp_device.Commit()?;
+            self.layer = Some((visual, 0));
+        }
+        Ok(())
+    }
+
+    /// After a few frames on the layer, let go of the old content underneath.
+    pub fn layer_presented(&mut self) {
+        let Some((_, n)) = &mut self.layer else { return };
+        *n += 1;
+        if *n == 8 {
+            unsafe {
+                self.comp_visual.SetContent(None::<&windows::core::IUnknown>).log_err();
+                self.comp_device.Commit().log_err();
+            }
+        }
     }
 
     pub fn set_swap_chain(&self, swap_chain: &IDXGISwapChain1) -> Result<()> {

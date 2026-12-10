@@ -26,8 +26,11 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
        targets and shaders on the `d3d-hw-init` thread first, so the driver does that
        setup there. The swap then measured 34–70 ms.
      - While `SWAPPING_TO_HARDWARE` is set, the renderer keeps its DirectComposition
-       target, which still shows the last WARP frame. It attaches the new swap chain only
-       after that chain's first `Present`, after `Flush` and `DwmFlush`.
+       target, which still shows the last WARP frame, and puts the new swap chain in a
+       child visual above it (`layer_swap_chain`). Until the new chain's first frame is on
+       screen the child is transparent and the old frame shows through. After 8 frames
+       the old content is released. Replacing the visual's content instead left the
+       window see-through for a frame in about 1 of 18 starts; layered, 0 of 21.
    - `PEEKMD_NO_WARP_START=1` turns this off.
 3. **Adapter preference.** Adapters are enumerated with
    `EnumAdapterByGpuPreference(MINIMUM_POWER)`, so laptops use the integrated GPU and do not
@@ -92,6 +95,13 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
 14. **Cloaked until the first frame** (`platform/windows/{window,events,util}.rs`). A new
     window is cloaked (`DWMWA_CLOAK`) before it is shown and uncloaked after its first
     `draw_window`. Before, the window was see-through for a moment before its first frame.
+    While `PEEKMD_HOLD_REVEAL` (`gpui.rs`) is set the window stays cloaked through later
+    frames too; PeekMD sets it at start-up and clears it once the tab in front can be
+    drawn whole, so the window appears complete instead of as an empty frame first.
+    It is uncloaked only after two frames drawn without the hold, once the GPU has
+    finished them (`wait_for_gpu`, a D3D11 event query, at most 150 ms) and after two
+    `DwmFlush`. Uncloaking right after the first such frame still showed the earlier
+    empty frame in about 3 of 8 starts; measured after this change: 0 of 10.
 
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.

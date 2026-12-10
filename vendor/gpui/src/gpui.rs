@@ -6,6 +6,10 @@
 
 extern crate self as gpui;
 
+/// PeekMD patch: while set, a new window stays cloaked (off screen) after its first frames;
+/// the app clears it once a frame shows the window complete, and that frame uncloaks it.
+pub static PEEKMD_HOLD_REVEAL: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
 #[macro_use]
 mod action;
 mod app;

@@ -308,7 +308,11 @@ impl Workspace {
             _subs: subs,
         };
         for d in docs {
-            ws.add_tab(d, window, cx);
+            let place = d.path.as_deref().and_then(|p| ws.session.place_for(p)).cloned();
+            let ix = ws.add_tab(d, window, cx);
+            if let Some(place) = place {
+                ws.restore_place(ix, &place, cx);
+            }
         }
         if ws.tabs.is_empty() {
             ws.add_tab(Document::empty(), window, cx);
@@ -686,7 +690,7 @@ impl Workspace {
         let ix = self.add_tab(doc, window, cx);
         self.opened_ms = Some(t0.elapsed().as_secs_f64() * 1000.0);
         if let Some(place) = path.as_deref().and_then(|p| self.session.place_for(p)).cloned() {
-            self.restore_place(ix, place.cursor, place.top_line, place.view_line, cx);
+            self.restore_place(ix, &place, cx);
         }
         if let Some(p) = path {
             self.session.push_recent(p.clone());
@@ -897,7 +901,9 @@ impl Workspace {
                 }
             }
             let view_line = t.preview.as_ref().and_then(|p| p.read(cx).saved_line());
-            tabs.push(TabState { path: e.doc.path.clone(), recovery, cursor: e.sel.head, top_line: e.top_line, view_line });
+            let view_sel = t.preview.as_ref().and_then(|p| p.read(cx).saved_sel());
+            let anchor = (e.sel.anchor != e.sel.head).then_some(e.sel.anchor);
+            tabs.push(TabState { path: e.doc.path.clone(), recovery, cursor: e.sel.head, top_line: e.top_line, view_line, anchor, view_sel });
         }
         // open files keep their spot too, in case they are closed without the session
         for ix in 0..self.tabs.len() {
@@ -999,7 +1005,15 @@ impl Workspace {
                             (None, None) => None,
                         };
                         if let Some(d) = doc {
-                            out.push((d, t.recovery.clone(), t.cursor, t.top_line, t.view_line));
+                            let place = FilePlace {
+                                path: t.path.clone().unwrap_or_default(),
+                                cursor: t.cursor,
+                                top_line: t.top_line,
+                                view_line: t.view_line,
+                                anchor: t.anchor,
+                                view_sel: t.view_sel,
+                            };
+                            out.push((d, t.recovery.clone(), place));
                         }
                     }
                     out
@@ -1011,7 +1025,7 @@ impl Workspace {
                 let keep = this.active;
                 let first_new = this.tabs.len();
                 this.defer_md = true;
-                for (doc, rec, cursor, top, view_line) in docs {
+                for (doc, rec, place) in docs {
                     let path = doc.path.clone();
                     if let Some(p) = &path {
                         if this.tabs.iter().any(|t| t.editor.read(cx).doc.path.as_deref().is_some_and(|q| same_path(q, p))) {
@@ -1020,7 +1034,7 @@ impl Workspace {
                     }
                     let ix = this.add_tab(doc, window, cx);
                     this.tabs[ix].recovery_id = rec;
-                    this.restore_place(ix, cursor, top, view_line, cx);
+                    this.restore_place(ix, &place, cx);
                     if let Some(p) = path {
                         this.watch(p);
                     }
@@ -1489,14 +1503,36 @@ impl Workspace {
         let path = e.doc.path.clone()?;
         // a viewer not parsed yet keeps the spot it is about to restore
         let view_line = t.preview.as_ref().and_then(|p| p.read(cx).saved_line()).or_else(|| self.session.place_for(&path).and_then(|q| q.view_line));
-        Some(FilePlace { path, cursor: e.sel.head, top_line: e.top_line, view_line })
+        let view_sel = t.preview.as_ref().and_then(|p| p.read(cx).saved_sel());
+        let anchor = (e.sel.anchor != e.sel.head).then_some(e.sel.anchor);
+        Some(FilePlace { path, cursor: e.sel.head, top_line: e.top_line, view_line, anchor, view_sel })
     }
 
     /// Put a tab back at a saved caret and scroll position (editor and viewer).
-    fn restore_place(&mut self, ix: usize, cursor: usize, top: usize, view_line: Option<f64>, cx: &mut Context<Self>) {
+    fn restore_place(&mut self, ix: usize, place: &FilePlace, cx: &mut Context<Self>) {
+        let (cursor, top, view_line) = (place.cursor, place.top_line, place.view_line);
         let Some(t) = self.tabs.get(ix) else { return };
+        if let (Some(p), Some(s)) = (&t.preview, place.view_sel) {
+            p.update(cx, |p, _| {
+                if p.doc.blocks.is_empty() {
+                    p.restore_sel = Some(s);
+                } else {
+                    p.apply_sel(s);
+                }
+            });
+        }
         t.editor.update(cx, |e, cx| {
-            e.sel = Selection::caret(cursor.min(e.doc.len()));
+            let len = e.doc.len();
+            let snap = |mut o: usize| {
+                o = o.min(len);
+                while o > 0 && !e.doc.is_char_boundary(o) {
+                    o -= 1;
+                }
+                o
+            };
+            let head = snap(cursor);
+            let anchor = place.anchor.map_or(head, snap);
+            e.sel = Selection::new(anchor, head);
             e.top_line = top.min(e.doc.line_count().saturating_sub(1));
             cx.notify();
         });

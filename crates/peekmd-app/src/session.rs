@@ -19,7 +19,16 @@ pub struct TabState {
     /// viewer scroll position as a fractional source line (Markdown tabs)
     #[serde(default)]
     pub view_line: Option<f64>,
+    /// the other end of the editor selection (`cursor` is where the caret is)
+    #[serde(default)]
+    pub anchor: Option<usize>,
+    /// the viewer's text selection
+    #[serde(default)]
+    pub view_sel: Option<ViewSel>,
 }
+
+/// A text selection in the viewer: (block, unit, byte) for its anchor and its head.
+pub type ViewSel = [usize; 6];
 
 /// Where the reader was in a file, so it reopens at the same spot.
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
@@ -29,6 +38,9 @@ pub struct FilePlace {
     pub cursor: usize,
     pub top_line: usize,
     pub view_line: Option<f64>,
+    /// selected text: the editor selection's other end, and the viewer selection
+    pub anchor: Option<usize>,
+    pub view_sel: Option<ViewSel>,
 }
 
 /// Panels and modes the user switched; `None` means "use the settings default".
@@ -213,9 +225,9 @@ mod tests {
         assert!(s.file_splits.is_empty());
 
         // place: one entry per file, most recent first
-        s.remember_place(FilePlace { path: a.clone(), cursor: 5, top_line: 2, view_line: Some(40.5) });
-        s.remember_place(FilePlace { path: b.clone(), cursor: 1, top_line: 0, view_line: None });
-        s.remember_place(FilePlace { path: a_other_case.clone(), cursor: 9, top_line: 3, view_line: Some(41.0) });
+        s.remember_place(FilePlace { path: a.clone(), cursor: 5, top_line: 2, view_line: Some(40.5), anchor: None, view_sel: None });
+        s.remember_place(FilePlace { path: b.clone(), cursor: 1, top_line: 0, view_line: None, anchor: None, view_sel: None });
+        s.remember_place(FilePlace { path: a_other_case.clone(), cursor: 9, top_line: 3, view_line: Some(41.0), anchor: None, view_sel: None });
         assert_eq!(s.file_places.len(), 2);
         assert_eq!(s.place_for(&a).map(|p| p.cursor), Some(9));
         assert!(same_path_test(&s.file_places[0].path, &a));

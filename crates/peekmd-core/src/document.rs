@@ -135,6 +135,15 @@ impl Document {
         self.len() == 0
     }
 
+    /// Whether `byte` falls between two characters (always true for read-only large files,
+    /// whose offsets come from line starts).
+    pub fn is_char_boundary(&self, byte: usize) -> bool {
+        match &self.storage {
+            Storage::Rope(r) => byte >= r.len_bytes() || r.char_to_byte(r.byte_to_char(byte)) == byte,
+            Storage::Mapped(_) => true,
+        }
+    }
+
     pub fn line_count(&self) -> usize {
         match &self.storage {
             Storage::Rope(r) => r.len_lines(),

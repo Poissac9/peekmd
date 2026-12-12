@@ -94,6 +94,8 @@ pub struct Preview {
     pub suppress_echo: bool,
     /// scroll position to put back once the document is parsed (a reopened file)
     pub restore_line: Option<f64>,
+    /// text selection to put back once the document is parsed
+    pub restore_sel: Option<crate::session::ViewSel>,
     pub hovered: bool,
     sbar: std::rc::Rc<std::cell::RefCell<crate::scrollbar::OverlayState>>,
     /// web images being downloaded (see `remote_image_path`)
@@ -156,6 +158,7 @@ impl Preview {
             font_scale: 1.0,
             suppress_echo: false,
             restore_line: None,
+            restore_sel: None,
             hovered: false,
             sbar: Default::default(),
             fetching: Default::default(),
@@ -200,6 +203,9 @@ impl Preview {
             if new_len > 0 {
                 self.scroll_to_line_f(line, false, cx);
             }
+        }
+        if let Some(s) = self.restore_sel.take() {
+            self.apply_sel(s);
         }
         crate::bench::note("preview_set_doc_ms", t.elapsed().as_secs_f64() * 1000.0);
         self.fetch_remote_images(cx);
@@ -318,6 +324,31 @@ impl Preview {
     }
 
     /// Scroll position to save: the one still waiting to be restored, else the current one.
+    /// The text selection, for remembering it with the file.
+    pub fn saved_sel(&self) -> Option<crate::session::ViewSel> {
+        if let Some(s) = self.restore_sel {
+            return Some(s);
+        }
+        let (a, h) = self.sel?;
+        if a == h {
+            return None;
+        }
+        Some([a.block, a.unit as usize, a.ix, h.block, h.unit as usize, h.ix])
+    }
+
+    /// Select again a remembered range, if it still fits the document.
+    pub fn apply_sel(&mut self, s: crate::session::ViewSel) {
+        let n = self.doc.blocks.len();
+        if s[0] < n && s[3] < n {
+            let a = TextPos { block: s[0], unit: s[1] as u32, ix: s[2] };
+            let h = TextPos { block: s[3], unit: s[4] as u32, ix: s[5] };
+            let fits = |p: &TextPos| unit_texts(&self.doc.blocks[p.block]).iter().any(|(u, t)| *u == p.unit && p.ix <= t.len() && t.is_char_boundary(p.ix));
+            if fits(&a) && fits(&h) {
+                self.sel = Some((a, h));
+            }
+        }
+    }
+
     pub fn saved_line(&self) -> Option<f64> {
         self.restore_line.or_else(|| self.top_line_f())
     }

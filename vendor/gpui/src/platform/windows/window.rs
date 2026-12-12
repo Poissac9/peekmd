@@ -711,6 +711,11 @@ impl PlatformWindow for WindowsWindow {
     }
 
     fn activate(&self) {
+        // PeekMD: automated UI tests run a private instance next to the user's own apps; it
+        // must not pull the keyboard focus to itself (PEEKMD_PATCHES.md, patch 15)
+        if std::env::var_os("PEEKMD_NO_ACTIVATE").is_some() {
+            return;
+        }
         let hwnd = self.0.hwnd;
         let this = self.0.clone();
         self.0

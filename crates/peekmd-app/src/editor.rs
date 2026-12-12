@@ -20,6 +20,7 @@ use peekmd_core::document::Document;
 use peekmd_core::highlight::{self, Lang, Spans, Tok};
 use peekmd_core::line_ending::normalize_to;
 use peekmd_core::search::{self, Haystack, Query};
+use peekmd_core::mdfmt::Fmt;
 use peekmd_core::{EditKind, Selection};
 use smallvec::SmallVec;
 use std::ops::Range;
@@ -38,6 +39,9 @@ actions!(
         Redo, DuplicateLine, MoveLineUp, MoveLineDown, DeleteLine, ToggleFollow
     ]
 );
+
+// Markdown formatting (source editor of .md files); see peekmd_core::mdfmt
+actions!(editor, [FmtBold, FmtItalic, FmtStrike, FmtCode, FmtHighlight, FmtLink, FmtImage, FmtParagraph, FmtH1, FmtH2, FmtH3, FmtH4, FmtH5, FmtH6, FmtBullet, FmtNumbered, FmtTask, FmtQuote, FmtCodeBlock, FmtMath, FmtTable, FmtRule, FmtNote, FmtTip, FmtWarning, FmtDetails, FmtClear]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Editor");
@@ -92,6 +96,32 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-shift-k", DeleteLine, c),
         // large-file viewer: shift+F toggles tail-follow
         KeyBinding::new("shift-f", ToggleFollow, Some("Editor && readonly")),
+    ]);
+    let m = Some("Editor && markdown");
+    cx.bind_keys([
+        KeyBinding::new("ctrl-b", FmtBold, m),
+        KeyBinding::new("ctrl-i", FmtItalic, m),
+        KeyBinding::new("ctrl-shift-x", FmtStrike, m),
+        KeyBinding::new("ctrl-`", FmtCode, m),
+        KeyBinding::new("ctrl-shift-h", FmtHighlight, m),
+        KeyBinding::new("ctrl-k", FmtLink, m),
+        KeyBinding::new("ctrl-shift-i", FmtImage, m),
+        KeyBinding::new("ctrl-alt-0", FmtParagraph, m),
+        KeyBinding::new("ctrl-alt-1", FmtH1, m),
+        KeyBinding::new("ctrl-alt-2", FmtH2, m),
+        KeyBinding::new("ctrl-alt-3", FmtH3, m),
+        KeyBinding::new("ctrl-alt-4", FmtH4, m),
+        KeyBinding::new("ctrl-alt-5", FmtH5, m),
+        KeyBinding::new("ctrl-alt-6", FmtH6, m),
+        KeyBinding::new("ctrl-shift-8", FmtBullet, m),
+        KeyBinding::new("ctrl-shift-7", FmtNumbered, m),
+        KeyBinding::new("ctrl-shift-9", FmtTask, m),
+        KeyBinding::new("ctrl-shift-q", FmtQuote, m),
+        KeyBinding::new("ctrl-alt-c", FmtCodeBlock, m),
+        KeyBinding::new("ctrl-alt-m", FmtMath, m),
+        KeyBinding::new("ctrl-alt-t", FmtTable, m),
+        KeyBinding::new("ctrl-alt-minus", FmtRule, m),
+        KeyBinding::new("ctrl-\\", FmtClear, m),
     ]);
 }
 
@@ -837,6 +867,54 @@ impl Editor {
         self.insert(&text, EditKind::Other, cx);
     }
 
+    fn sel_single_line(&self) -> bool {
+        let r = self.sel.range();
+        self.doc.byte_to_line(r.start) == self.doc.byte_to_line(r.end)
+    }
+
+    /// The clipboard's text when it is one web address.
+    fn clipboard_url(&self, cx: &App) -> Option<String> {
+        let t = cx.read_from_clipboard().and_then(|i| i.text())?;
+        let t = t.trim();
+        let ok = (t.starts_with("http://") || t.starts_with("https://") || t.starts_with("mailto:")) && !t.contains(char::is_whitespace) && t.len() < 2048;
+        ok.then(|| t.to_string())
+    }
+
+    /// Apply a Markdown formatting command to the selection (one undo step).
+    pub fn format(&mut self, fmt: Fmt, cx: &mut Context<Self>) {
+        if self.lang != Lang::Markdown || !self.ensure_editable("", cx) {
+            return;
+        }
+        let r = self.sel.range();
+        let first = self.doc.byte_to_line(r.start);
+        let last = self.doc.byte_to_line(r.end);
+        let ls = self.doc.line_start(first);
+        let le = self.doc.line_end(last);
+        let raw = self.doc.slice_to_string(ls..le);
+        // work on \n text; map offsets across \r\n
+        let crlf = raw.contains('\r');
+        let region = if crlf { raw.replace("\r\n", "\n") } else { raw.clone() };
+        let to_lf = |abs: usize| {
+            let p = abs - ls;
+            if crlf { p - raw[..p].matches('\r').count() } else { p }
+        };
+        let (anchor, head) = (to_lf(self.sel.anchor.clamp(ls, le)), to_lf(self.sel.head.clamp(ls, le)));
+        let Some(c) = peekmd_core::mdfmt::apply(&fmt, &region, anchor, head) else { return };
+        let le_str = self.doc.line_ending.as_str();
+        let from_lf = |s: &str, p: usize| if crlf { p + s[..p].matches('\n').count() * (le_str.len() - 1) } else { p };
+        let start = ls + from_lf(&region, c.range.start);
+        let end = ls + from_lf(&region, c.range.end);
+        let text = if crlf { c.text.replace('\n', le_str) } else { c.text.clone() };
+        // the new selection is measured in the region after the change
+        let mut after = region.clone();
+        after.replace_range(c.range.clone(), &c.text);
+        let before = self.sel;
+        self.doc.edit(start..end, &text, EditKind::Other, before);
+        self.doc.undo.seal();
+        self.sel = Selection::new(ls + from_lf(&after, c.anchor), ls + from_lf(&after, c.head));
+        self.after_edit(cx);
+    }
+
     fn indent_unit(&self) -> String {
         if self.cfg.insert_spaces { " ".repeat(self.cfg.tab_size as usize) } else { "\t".into() }
     }
@@ -936,6 +1014,16 @@ impl Editor {
         }
     }
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+        // a link pasted over selected words in Markdown makes them a link
+        if self.lang == Lang::Markdown && !self.sel.is_empty() && self.sel_single_line() {
+            if let Some(url) = self.clipboard_url(cx) {
+                let sel_text = self.doc.slice_to_string(self.sel.range());
+                if !sel_text.trim().starts_with("http") {
+                    self.format(Fmt::Link(Some(url)), cx);
+                    return;
+                }
+            }
+        }
         if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
             let t = normalize_to(&t, self.doc.line_ending).into_owned();
             self.insert(&t, EditKind::Other, cx);
@@ -1353,6 +1441,29 @@ impl EntityInputHandler for Editor {
             .or(self.marked.clone())
             .unwrap_or(self.sel.range());
         let before = self.sel;
+        // typing a mark over a selection wraps it: *word*, `code`, ~~word~~, [word]
+        if self.lang == Lang::Markdown && range == self.sel.range() && self.marked.is_none() && !self.sel.is_empty() && self.sel_single_line() {
+            let wrap = match text {
+                "*" => Some(Fmt::Italic),
+                "`" => Some(Fmt::Code),
+                "~" => Some(Fmt::Strike),
+                "=" => Some(Fmt::Highlight),
+                _ => None,
+            };
+            if let Some(f) = wrap {
+                self.format(f, cx);
+                return;
+            }
+            if let Some((open, close)) = match text { "_" => Some(("_", "_")), "[" => Some(("[", "]")), "(" => Some(("(", ")")), "\"" => Some(("\"", "\"")), _ => None } {
+                let r = self.sel.range();
+                let inner = self.doc.slice_to_string(r.clone());
+                let before = self.sel;
+                self.doc.edit(r.clone(), &format!("{open}{inner}{close}"), EditKind::Other, before);
+                self.sel = Selection::new(r.start + open.len(), r.end + open.len());
+                self.after_edit(cx);
+                return;
+            }
+        }
         let text = if text.contains(['\n', '\r']) { normalize_to(text, self.doc.line_ending).into_owned() } else { text.to_string() };
         let kind = if range.is_empty() && text.chars().count() == 1 { EditKind::Insert } else { EditKind::Other };
         let c = self.doc.edit(range, &text, kind, before);
@@ -1410,6 +1521,9 @@ impl Render for Editor {
         if self.is_read_only() {
             ctx.add("readonly");
         }
+        if self.lang == Lang::Markdown {
+            ctx.add("markdown");
+        }
         div()
             .id("editor")
             .key_context(ctx)
@@ -1441,6 +1555,33 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &SelectPageUp, _, cx| e.page(-1, true, cx)))
             .on_action(cx.listener(|e, _: &SelectPageDown, _, cx| e.page(1, true, cx)))
             .on_action(cx.listener(Self::backspace))
+            .on_action(cx.listener(|e, _: &FmtBold, _, cx| e.format(Fmt::Bold, cx)))
+            .on_action(cx.listener(|e, _: &FmtItalic, _, cx| e.format(Fmt::Italic, cx)))
+            .on_action(cx.listener(|e, _: &FmtStrike, _, cx| e.format(Fmt::Strike, cx)))
+            .on_action(cx.listener(|e, _: &FmtCode, _, cx| e.format(Fmt::Code, cx)))
+            .on_action(cx.listener(|e, _: &FmtHighlight, _, cx| e.format(Fmt::Highlight, cx)))
+            .on_action(cx.listener(|e, _: &FmtLink, _, cx| { let url = e.clipboard_url(cx); e.format(Fmt::Link(url), cx) }))
+            .on_action(cx.listener(|e, _: &FmtImage, _, cx| e.format(Fmt::Image, cx)))
+            .on_action(cx.listener(|e, _: &FmtParagraph, _, cx| e.format(Fmt::Heading(0), cx)))
+            .on_action(cx.listener(|e, _: &FmtH1, _, cx| e.format(Fmt::Heading(1), cx)))
+            .on_action(cx.listener(|e, _: &FmtH2, _, cx| e.format(Fmt::Heading(2), cx)))
+            .on_action(cx.listener(|e, _: &FmtH3, _, cx| e.format(Fmt::Heading(3), cx)))
+            .on_action(cx.listener(|e, _: &FmtH4, _, cx| e.format(Fmt::Heading(4), cx)))
+            .on_action(cx.listener(|e, _: &FmtH5, _, cx| e.format(Fmt::Heading(5), cx)))
+            .on_action(cx.listener(|e, _: &FmtH6, _, cx| e.format(Fmt::Heading(6), cx)))
+            .on_action(cx.listener(|e, _: &FmtBullet, _, cx| e.format(Fmt::Bullet, cx)))
+            .on_action(cx.listener(|e, _: &FmtNumbered, _, cx| e.format(Fmt::Numbered, cx)))
+            .on_action(cx.listener(|e, _: &FmtTask, _, cx| e.format(Fmt::Task, cx)))
+            .on_action(cx.listener(|e, _: &FmtQuote, _, cx| e.format(Fmt::Quote, cx)))
+            .on_action(cx.listener(|e, _: &FmtCodeBlock, _, cx| e.format(Fmt::CodeBlock, cx)))
+            .on_action(cx.listener(|e, _: &FmtMath, _, cx| e.format(Fmt::Math, cx)))
+            .on_action(cx.listener(|e, _: &FmtTable, _, cx| e.format(Fmt::Table, cx)))
+            .on_action(cx.listener(|e, _: &FmtRule, _, cx| e.format(Fmt::Rule, cx)))
+            .on_action(cx.listener(|e, _: &FmtNote, _, cx| e.format(Fmt::Callout("NOTE"), cx)))
+            .on_action(cx.listener(|e, _: &FmtTip, _, cx| e.format(Fmt::Callout("TIP"), cx)))
+            .on_action(cx.listener(|e, _: &FmtWarning, _, cx| e.format(Fmt::Callout("WARNING"), cx)))
+            .on_action(cx.listener(|e, _: &FmtDetails, _, cx| e.format(Fmt::Details, cx)))
+            .on_action(cx.listener(|e, _: &FmtClear, _, cx| e.format(Fmt::Clear, cx)))
             .on_action(cx.listener(Self::delete))
             .on_action(cx.listener(Self::delete_word_left))
             .on_action(cx.listener(Self::delete_word_right))
@@ -1518,7 +1659,22 @@ impl Editor {
                 w.update(cx, |e, cx| f(e, window, cx)).ok();
             }
         };
-        let entries = vec![
+        let fmt_row = |names: &[&'static str]| {
+            menu::Entry::Icons(
+                names
+                    .iter()
+                    .map(|&n| {
+                        let ico = FORMATS.iter().find(|f| f.0 == n).map_or("x", |f| f.2);
+                        let w = w.clone();
+                        menu::icon_button(ico, editable, move |_: &mut Window, cx: &mut App| {
+                            w.update(cx, |e, cx| e.format_named(n, cx)).ok();
+                        })
+                    })
+                    .collect(),
+            )
+        };
+        let md = self.lang == Lang::Markdown;
+        let mut entries = vec![
             menu::Entry::Icons(vec![
                 menu::icon_button("scissors", editable && has_sel, on(|e, w, cx| e.cut(&Cut, w, cx))),
                 menu::icon_button("copy", has_sel, on(|e, w, cx| e.copy(&Copy, w, cx))),
@@ -1535,6 +1691,12 @@ impl Editor {
             menu::item("undo", "Undo", "Ctrl+Z", can_undo, on(|e, w, cx| e.undo(&Undo, w, cx))),
             menu::item("redo", "Redo", "Ctrl+Y", can_redo, on(|e, w, cx| e.redo(&Redo, w, cx))),
         ];
+        if md {
+            // Markdown formatting, two rows of icons under the edit commands
+            entries.insert(1, menu::Entry::Separator);
+            entries.insert(2, fmt_row(&["FmtBold", "FmtItalic", "FmtStrike", "FmtCode", "FmtLink"]));
+            entries.insert(3, fmt_row(&["FmtH2", "FmtBullet", "FmtNumbered", "FmtTask", "FmtQuote"]));
+        }
         let dismiss: menu::Handler = Rc::new(move |_, cx| {
             w.update(cx, |e, cx| {
                 e.menu = None;
@@ -1956,5 +2118,108 @@ impl Element for EditorElement {
                 });
             });
         }
+    }
+}
+
+/// Formatting commands for menus and the toolbar: (action name, label, icon, shortcut).
+pub const FORMATS: &[(&str, &str, &str, &str)] = &[
+    ("FmtBold", "Bold", "bold", "ctrl-b"),
+    ("FmtItalic", "Italic", "italic", "ctrl-i"),
+    ("FmtStrike", "Strikethrough", "strike", "ctrl-shift-x"),
+    ("FmtCode", "Inline code", "code", "ctrl-`"),
+    ("FmtHighlight", "Highlight", "highlighter", "ctrl-shift-h"),
+    ("FmtLink", "Link", "link", "ctrl-k"),
+    ("FmtImage", "Image", "image", "ctrl-shift-i"),
+    ("FmtParagraph", "Normal text", "type", "ctrl-alt-0"),
+    ("FmtH1", "Heading 1", "heading", "ctrl-alt-1"),
+    ("FmtH2", "Heading 2", "heading", "ctrl-alt-2"),
+    ("FmtH3", "Heading 3", "heading", "ctrl-alt-3"),
+    ("FmtH4", "Heading 4", "heading", "ctrl-alt-4"),
+    ("FmtH5", "Heading 5", "heading", "ctrl-alt-5"),
+    ("FmtH6", "Heading 6", "heading", "ctrl-alt-6"),
+    ("FmtBullet", "Bulleted list", "list", "ctrl-shift-8"),
+    ("FmtNumbered", "Numbered list", "list-ordered", "ctrl-shift-7"),
+    ("FmtTask", "Task list", "check-square", "ctrl-shift-9"),
+    ("FmtQuote", "Quote", "quote", "ctrl-shift-q"),
+    ("FmtCodeBlock", "Code block", "braces", "ctrl-alt-c"),
+    ("FmtMath", "Math block", "sigma", "ctrl-alt-m"),
+    ("FmtTable", "Table", "table", "ctrl-alt-t"),
+    ("FmtRule", "Divider", "minus", "ctrl-alt-minus"),
+    ("FmtNote", "Note callout", "info", ""),
+    ("FmtTip", "Tip callout", "bolt", ""),
+    ("FmtWarning", "Warning callout", "alert", ""),
+    ("FmtDetails", "Collapsible section", "chevron-down", ""),
+    ("FmtClear", "Clear formatting", "eraser", "ctrl-\\"),
+];
+
+/// The action for a FORMATS entry.
+pub fn format_action(name: &str) -> Option<Box<dyn gpui::Action>> {
+    Some(match name {
+        "FmtBold" => Box::new(FmtBold),
+        "FmtItalic" => Box::new(FmtItalic),
+        "FmtStrike" => Box::new(FmtStrike),
+        "FmtCode" => Box::new(FmtCode),
+        "FmtHighlight" => Box::new(FmtHighlight),
+        "FmtLink" => Box::new(FmtLink),
+        "FmtImage" => Box::new(FmtImage),
+        "FmtParagraph" => Box::new(FmtParagraph),
+        "FmtH1" => Box::new(FmtH1),
+        "FmtH2" => Box::new(FmtH2),
+        "FmtH3" => Box::new(FmtH3),
+        "FmtH4" => Box::new(FmtH4),
+        "FmtH5" => Box::new(FmtH5),
+        "FmtH6" => Box::new(FmtH6),
+        "FmtBullet" => Box::new(FmtBullet),
+        "FmtNumbered" => Box::new(FmtNumbered),
+        "FmtTask" => Box::new(FmtTask),
+        "FmtQuote" => Box::new(FmtQuote),
+        "FmtCodeBlock" => Box::new(FmtCodeBlock),
+        "FmtMath" => Box::new(FmtMath),
+        "FmtTable" => Box::new(FmtTable),
+        "FmtRule" => Box::new(FmtRule),
+        "FmtNote" => Box::new(FmtNote),
+        "FmtTip" => Box::new(FmtTip),
+        "FmtWarning" => Box::new(FmtWarning),
+        "FmtDetails" => Box::new(FmtDetails),
+        "FmtClear" => Box::new(FmtClear),
+        _ => return None,
+    })
+}
+
+impl Editor {
+    /// Run a FORMATS entry by its action name (toolbar and menus call this directly, so it
+    /// works whichever pane has the keyboard).
+    pub fn format_named(&mut self, name: &str, cx: &mut Context<Self>) {
+        let f = match name {
+            "FmtLink" => Fmt::Link(self.clipboard_url(cx)),
+            "FmtBold" => Fmt::Bold,
+            "FmtItalic" => Fmt::Italic,
+            "FmtStrike" => Fmt::Strike,
+            "FmtCode" => Fmt::Code,
+            "FmtHighlight" => Fmt::Highlight,
+            "FmtImage" => Fmt::Image,
+            "FmtParagraph" => Fmt::Heading(0),
+            "FmtH1" => Fmt::Heading(1),
+            "FmtH2" => Fmt::Heading(2),
+            "FmtH3" => Fmt::Heading(3),
+            "FmtH4" => Fmt::Heading(4),
+            "FmtH5" => Fmt::Heading(5),
+            "FmtH6" => Fmt::Heading(6),
+            "FmtBullet" => Fmt::Bullet,
+            "FmtNumbered" => Fmt::Numbered,
+            "FmtTask" => Fmt::Task,
+            "FmtQuote" => Fmt::Quote,
+            "FmtCodeBlock" => Fmt::CodeBlock,
+            "FmtMath" => Fmt::Math,
+            "FmtTable" => Fmt::Table,
+            "FmtRule" => Fmt::Rule,
+            "FmtNote" => Fmt::Callout("NOTE"),
+            "FmtTip" => Fmt::Callout("TIP"),
+            "FmtWarning" => Fmt::Callout("WARNING"),
+            "FmtDetails" => Fmt::Details,
+            "FmtClear" => Fmt::Clear,
+            _ => return,
+        };
+        self.format(f, cx);
     }
 }

@@ -1,4 +1,5 @@
 //! PeekMD core. No UI code lives here; everything is unit-tested.
+pub mod mdfmt;
 pub mod document;
 pub mod encoding;
 pub mod highlight;

@@ -177,6 +177,8 @@ pub struct Workspace {
     view_chosen: bool,
     /// right-click menu of a tab: (tab index, window position)
     tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// heading (0) or insert (1) dropdown of the Markdown format toolbar
+    fmt_menu: Option<(u8, gpui::Point<gpui::Pixels>)>,
     setup_reg: SetupRegistry,
     window_state: Option<WindowState>,
     find_open: bool,
@@ -278,6 +280,7 @@ impl Workspace {
             setup_open: !session.ui.setup_closed,
             view_chosen: session.ui.view_chosen,
             tab_menu: None,
+            fmt_menu: None,
             setup_reg: if session.ui.setup_closed { SetupRegistry::default() } else { SetupRegistry::read() },
             window_state: session.window.clone(),
             settings,
@@ -2196,6 +2199,46 @@ impl Workspace {
         }
     }
 
+    /// Run a Markdown format command (see `editor::FORMATS`) in the active editor.
+    fn format_active(&mut self, name: &str, cx: &mut Context<Self>) {
+        self.fmt_menu = None;
+        if let Some(e) = self.active_editor().cloned() {
+            e.update(cx, |e, cx| e.format_named(name, cx));
+        }
+        cx.notify();
+    }
+
+    fn render_fmt_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let (kind, pos) = self.fmt_menu?;
+        let names: &[&str] = if kind == 0 {
+            &["FmtParagraph", "FmtH1", "FmtH2", "FmtH3", "FmtH4", "FmtH5", "FmtH6"]
+        } else {
+            &["FmtCodeBlock", "FmtTable", "FmtImage", "FmtRule", "FmtMath", "FmtHighlight", "", "FmtNote", "FmtTip", "FmtWarning", "FmtDetails"]
+        };
+        let w = cx.weak_entity();
+        let mut entries = Vec::new();
+        for &n in names {
+            if n.is_empty() {
+                entries.push(crate::menu::Entry::Separator);
+                continue;
+            }
+            let Some(&(_, label, ico, key)) = crate::editor::FORMATS.iter().find(|f| f.0 == n) else { continue };
+            let w = w.clone();
+            let hint = shortcut_label(key);
+            entries.push(crate::menu::item(ico, label, hint, true, move |_, cx: &mut App| {
+                w.update(cx, |this, cx| this.format_active(n, cx)).ok();
+            }));
+        }
+        let dismiss: crate::menu::Handler = std::rc::Rc::new(move |_, cx| {
+            w.update(cx, |this, cx| {
+                this.fmt_menu = None;
+                cx.notify();
+            })
+            .ok();
+        });
+        Some(crate::menu::render("fmt-menu", &self.theme, pos, 260., entries, dismiss))
+    }
+
     fn render_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let (ix, pos) = self.tab_menu?;
         if ix >= self.tabs.len() {
@@ -2404,6 +2447,7 @@ impl Workspace {
             })
             .unwrap_or((false, false, false));
         let sep = || div().w(px(1.)).h(px(18.)).mx(px(4.)).bg(t.divider);
+        let md_edit = !read_only && self.view != PreviewMode::Preview && self.is_markdown_tab(cx);
         let act = |id: &'static str, name: &'static str, on: bool, a: fn() -> Box<dyn Action>| {
             self.icon_button(id, name, on).on_click(move |_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(a(), cx))
         };
@@ -2424,6 +2468,45 @@ impl Workspace {
             .child(act("tb-undo", "undo", false, || Box::new(crate::editor::Undo)))
             .child(act("tb-redo", "redo", false, || Box::new(crate::editor::Redo)))
             .child(sep())
+            .when(md_edit, |d| {
+                let fbtn = |name: &'static str| {
+                    let (_, label, ico, key) = *crate::editor::FORMATS.iter().find(|f| f.0 == name).expect("format");
+                    self.icon_button(SharedString::from(format!("tb-{name}")), ico, false)
+                        .tooltip(tip(&self.theme, label, key))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.format_active(name, cx)))
+                };
+                let drop = |id: &'static str, ico: &'static str, kind: u8, label: &'static str| {
+                    let open = self.fmt_menu.is_some_and(|m| m.0 == kind);
+                    self.icon_button(id, ico, open)
+                        .tooltip(tip(&self.theme, label, ""))
+                        .on_mouse_down(
+                            gpui::MouseButton::Left,
+                            cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
+                                cx.stop_propagation();
+                                this.fmt_menu = Some((kind, gpui::point(ev.position.x - px(14.), ev.position.y + px(22.))));
+                                cx.notify();
+                            }),
+                        )
+                };
+                d.child(fbtn("FmtBold"))
+                    .child(fbtn("FmtItalic"))
+                    .child(fbtn("FmtStrike"))
+                    .child(fbtn("FmtCode"))
+                    .child(fbtn("FmtLink"))
+                    .child(sep())
+                    .child(drop("tb-heading", "heading", 0, "Heading"))
+                    .child(fbtn("FmtBullet"))
+                    .child(fbtn("FmtNumbered"))
+                    .child(fbtn("FmtTask"))
+                    .child(fbtn("FmtQuote"))
+                    .child(sep())
+                    .child(fbtn("FmtCodeBlock"))
+                    .child(fbtn("FmtTable"))
+                    .child(fbtn("FmtImage"))
+                    .child(drop("tb-insert", "insert", 1, "Insert"))
+                    .child(fbtn("FmtClear"))
+                    .child(sep())
+            })
             .child(act("tb-find", "search", self.find_open && !self.replace_open, || Box::new(Find)))
             .child(act("tb-replace", "replace", self.replace_open, || Box::new(FindReplace)))
             .child(act("tb-goto", "jump", self.overlay == Overlay::Goto, || Box::new(GotoLine)))
@@ -3084,6 +3167,9 @@ impl Render for Workspace {
         if let Some(o) = self.render_overlay(cx) {
             root = root.child(o);
         }
+        if let Some(m) = self.render_fmt_menu(cx) {
+            root = root.child(m);
+        }
         if let Some(m) = self.render_tab_menu(cx) {
             root = root.child(m);
         }
@@ -3573,5 +3659,58 @@ fn fetch_link(plan: peekmd_web::Plan) -> Result<peekmd_web::WebDoc, String> {
             }
             Err("The page kept redirecting".into())
         }
+    }
+}
+
+/// "ctrl-shift-x" → "Ctrl+Shift+X"
+pub fn shortcut_label(key: &str) -> String {
+    if key.is_empty() {
+        return String::new();
+    }
+    key.split('-')
+        .filter(|p| !p.is_empty())
+        .map(|p| match p {
+            "ctrl" => "Ctrl".to_string(),
+            "shift" => "Shift".to_string(),
+            "alt" => "Alt".to_string(),
+            "minus" => "-".to_string(),
+            k => k.to_uppercase(),
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
+/// Small hover card naming a toolbar button and its shortcut.
+struct Tip {
+    label: SharedString,
+    key: SharedString,
+    theme: Theme,
+}
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .rounded(px(6.))
+            .bg(t.card_bg)
+            .border_1()
+            .border_color(t.tab_border)
+            .shadow_md()
+            .text_size(px(12.5))
+            .text_color(t.text)
+            .flex()
+            .gap(px(10.))
+            .child(self.label.clone())
+            .when(!self.key.is_empty(), |d| d.child(div().text_color(t.text_faint).child(self.key.clone())))
+    }
+}
+
+fn tip(theme: &Theme, label: &'static str, key: &'static str) -> impl Fn(&mut Window, &mut App) -> gpui::AnyView + 'static {
+    let theme = theme.clone();
+    move |_, cx| {
+        let theme = theme.clone();
+        cx.new(|_| Tip { label: label.into(), key: shortcut_label(key).into(), theme }).into()
     }
 }

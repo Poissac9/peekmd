@@ -105,3 +105,9 @@ change is marked `PeekMD patch` in the source. Only the Windows platform layer i
 
 Test machine: Intel Core Ultra 9 275HX, Intel Graphics (iGPU) plus NVIDIA GeForce RTX 5060
 Laptop GPU, Windows 11 build 26300. See `BENCHMARKS.md` at the repository root for timings.
+
+## 15. Test instances don't take the keyboard focus
+
+`platform/windows/window.rs` `activate()` returns early when `PEEKMD_NO_ACTIVATE` is set.
+The UI test harness sets it, so a test window started next to the user's apps never steals
+the foreground (gpui's activate sends a synthetic Alt key press to get it).

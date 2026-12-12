@@ -8,6 +8,7 @@
 //! and returns Articles in full as Draft.js blocks. The conversion follows Offprint, the
 //! browser extension that saves X Articles as Markdown.
 
+pub mod release;
 mod html;
 mod x;
 

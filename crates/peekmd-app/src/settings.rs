@@ -50,6 +50,9 @@ pub struct Settings {
     /// Show images that Markdown files link on the web (fetched once, cached on disk). This
     /// is PeekMD's only network use; false keeps it fully offline.
     pub remote_images: bool,
+    /// Look for a new PeekMD on GitHub 30 s after start and every 2 hours, download it in the
+    /// background and offer a restart. false = never contact GitHub.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
@@ -73,6 +76,7 @@ impl Default for Settings {
             stay_resident: false,
             single_instance: true,
             remote_images: true,
+            auto_update: true,
         }
     }
 }

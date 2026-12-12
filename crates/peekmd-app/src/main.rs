@@ -21,6 +21,7 @@ mod icons;
 mod input;
 mod menu;
 mod naming;
+mod update;
 mod preview;
 mod session;
 mod scrollbar;
@@ -122,6 +123,7 @@ fn install_crash_log() {
 fn main() {
     bench::mark_main();
     install_crash_log();
+    std::thread::spawn(update::clean_up);
     let args = match parse_args() {
         Ok(a) => a,
         Err(msg) => {

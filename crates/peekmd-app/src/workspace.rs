@@ -32,7 +32,7 @@ actions!(
         ToggleWrap, ToggleLineNumbers, CycleView, ShowEditor, ShowSplit, ShowPreview, ToggleZen, ToggleSidebar,
         CommandPalette, ZoomIn, ZoomOut, ZoomReset, ReloadFromDisk, OpenSettings, ToggleTheme, NewWindow,
         RevealInExplorer, Quit, ToggleSyncScroll, CloseOverlay, ToggleTailFollow, CopyPath, RegisterOpenWith, QuickSetup,
-        RenameFile, OpenUrl
+        RenameFile, OpenUrl, CheckForUpdates
     ]
 );
 
@@ -109,6 +109,7 @@ fn palette_commands() -> Vec<(&'static str, &'static str, &'static str, Box<dyn 
         ("settings", "Open settings (settings.toml)", "Ctrl+,", Box::new(OpenSettings)),
         ("menu", "Register \"Open with PeekMD\"", "", Box::new(RegisterOpenWith)),
         ("wand", "Quick setup", "", Box::new(QuickSetup)),
+        ("download", "Check for updates", "", Box::new(CheckForUpdates)),
         ("app-window", "New window", "Ctrl+Shift+N", Box::new(NewWindow)),
         ("power", "Quit", "Ctrl+Q", Box::new(Quit)),
     ]
@@ -189,6 +190,8 @@ pub struct Workspace {
     overlay_input: Entity<LineInput>,
     palette_sel: usize,
     toast: Option<(SharedString, Instant)>,
+    /// a downloaded update waiting for "Restart"
+    update_ready: Option<crate::update::Ready>,
     pub session: Session,
     opened_ms: Option<f64>,
     focus: FocusHandle,
@@ -290,6 +293,7 @@ impl Workspace {
             overlay_input,
             palette_sel: 0,
             toast: None,
+            update_ready: None,
             session,
             opened_ms: None,
             focus: cx.focus_handle(),
@@ -320,7 +324,135 @@ impl Workspace {
         ws.active = 0;
         ws.apply_file_view(cx);
         ws.focus_editor(window, cx);
+        ws.start_update_checks(window, cx);
         ws
+    }
+
+    // ------------------------------------------------------------ updates
+
+    fn start_update_checks(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::update::should_start(self.settings.auto_update) {
+            return;
+        }
+        cx.spawn_in(window, async move |this, cx| {
+            let mut wait = crate::update::FIRST_CHECK;
+            loop {
+                cx.background_executor().timer(wait).await;
+                wait = crate::update::EVERY;
+                let on = this.update(cx, |this, _| this.settings.auto_update && this.update_ready.is_none());
+                match on {
+                    Ok(true) => {}
+                    Ok(false) => continue,
+                    Err(_) => break,
+                }
+                let r = cx.background_spawn(async { crate::update::check() }).await;
+                if this.update(cx, |this, cx| this.update_found(r, false, cx)).is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn check_updates_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_toast("Checking for updates…".into(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let r = cx.background_spawn(async { crate::update::check() }).await;
+            this.update(cx, |this, cx| this.update_found(r, true, cx)).ok();
+        })
+        .detach();
+    }
+
+    fn update_found(&mut self, r: Result<Option<crate::update::Ready>, String>, manual: bool, cx: &mut Context<Self>) {
+        match r {
+            Ok(Some(u)) => {
+                if manual || self.session.skipped_update.as_deref() != Some(u.version.as_str()) {
+                    if manual {
+                        self.toast = None;
+                    }
+                    self.update_ready = Some(u);
+                    cx.notify();
+                }
+            }
+            Ok(None) if manual => self.show_toast(format!("PeekMD {} is the latest version", env!("CARGO_PKG_VERSION")), cx),
+            Err(e) if manual => self.show_toast(e, cx),
+            _ => {}
+        }
+    }
+
+    fn update_later(&mut self, cx: &mut Context<Self>) {
+        if let Some(u) = self.update_ready.take() {
+            self.session.skipped_update = Some(u.version);
+            self.save_session(cx);
+        }
+        cx.notify();
+    }
+
+    fn update_restart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(u) = self.update_ready.clone() else { return };
+        if !self.prepare_close(window, cx) {
+            return;
+        }
+        match crate::update::install_and_restart(&u.exe) {
+            Ok(()) => cx.quit(),
+            Err(e) => self.show_toast(e, cx),
+        }
+    }
+
+    fn render_update(&self, u: &crate::update::Ready, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        let danger = gpui::rgb(0xe5484d);
+        let (title, body) = if u.important {
+            (format!("Important update: PeekMD {}", u.version), "It brings important fixes. Restart now.".to_string())
+        } else {
+            (format!("PeekMD {} is ready", u.version), "Restart to use it. Your tabs come back as they are.".to_string())
+        };
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .px(px(14.))
+                .h(px(30.))
+                .flex()
+                .items_center()
+                .rounded(px(7.))
+                .text_size(px(13.5))
+                .cursor_pointer()
+                .when(primary, |d| d.bg(t.accent).text_color(gpui::rgb(0xffffff)).hover(|s| s.opacity(0.9)))
+                .when(!primary, |d| d.bg(t.pill_bg).text_color(t.text).border_1().border_color(t.tab_border).hover(|s| s.bg(t.chrome_hover)))
+                .child(label)
+        };
+        div()
+            .absolute()
+            .right(px(16.))
+            .bottom(px(40.))
+            .w(px(360.))
+            .p(px(14.))
+            .rounded(px(10.))
+            .bg(t.card_bg)
+            .border(px(if u.important { 2. } else { 1. }))
+            .border_color(if u.important { danger } else { t.card_border })
+            .shadow_lg()
+            .flex()
+            .gap(px(12.))
+            .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(icon(if u.important { "alert" } else { "download" }, if u.important { danger } else { t.accent }, 18.))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_1()
+                    .gap(px(4.))
+                    .child(div().text_size(px(14.5)).font_weight(gpui::FontWeight::SEMIBOLD).text_color(t.text).child(title))
+                    .child(div().text_size(px(13.5)).text_color(t.text_muted).child(body))
+                    .child(
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .mt(px(8.))
+                            .child(button("upd-restart", "Restart", true).on_click(cx.listener(|this, _, window, cx| this.update_restart(window, cx))))
+                            .child(button("upd-later", "Later", false).on_click(cx.listener(|this, _, _, cx| this.update_later(cx)))),
+                    ),
+            )
     }
 
     /// Show the active file in the view it was last read in (viewer, split or editor).
@@ -912,6 +1044,7 @@ impl Workspace {
             }
         }
         Session {
+            skipped_update: self.session.skipped_update.clone(),
             tabs,
             active: self.active,
             recent: self.session.recent.clone(),
@@ -2815,6 +2948,7 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenUrl, window, cx| this.open_overlay(Overlay::Url, window, cx)))
+            .on_action(cx.listener(|this, _: &CheckForUpdates, window, cx| this.check_updates_now(window, cx)))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_overlay(Overlay::Palette, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
             .on_action(cx.listener(|this, _: &ToggleLineNumbers, _, cx| {
@@ -2984,6 +3118,9 @@ impl Render for Workspace {
         }
         if let Some(o) = drop_layer {
             root = root.child(o);
+        }
+        if let Some(u) = self.update_ready.clone() {
+            root = root.child(self.render_update(&u, cx));
         }
         if let Some((msg, _)) = &self.toast {
             root = root.child(

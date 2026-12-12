@@ -72,6 +72,8 @@ pub struct WindowState {
 #[derive(Clone, Debug, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Session {
+    /// update version the user chose "Later" for; it is not offered again
+    pub skipped_update: Option<String>,
     pub tabs: Vec<TabState>,
     pub active: usize,
     pub recent: Vec<PathBuf>,

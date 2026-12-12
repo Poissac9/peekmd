@@ -1,0 +1,38 @@
+name: Bug report
+description: Something in PeekMD doesn't work as it should
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what PeekMD did instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a .md file with a table inside a list
+        2. Switch to split view
+        3. ...
+  - type: input
+    id: version
+    attributes:
+      label: PeekMD version
+      description: The release you downloaded, or the commit if you built it.
+      placeholder: "0.2.0"
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows version
+      placeholder: "Windows 11 24H2 (build 26100)"
+  - type: textarea
+    id: crash
+    attributes:
+      label: crash.log
+      description: If PeekMD crashed, paste %LOCALAPPDATA%\PeekMD\crash.log here.
+      render: text

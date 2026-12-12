@@ -20,8 +20,12 @@ shown with them. Nothing is estimated. Where a measurement was not made, this fi
 
 | Build | Bytes | MiB |
 |---|---|---|
-| `peekmd.exe` release, mimalloc (shipped) | 8,965,632 | 8.55 |
-| `peekmd.exe` release, system allocator (`--no-default-features`) | 8,906,752 | 8.49 |
+| `peekmd.exe` 0.2.0 release, mimalloc (shipped) | 11,781,632 | 11.24 |
+| `peekmd.exe` 0.1.0 release, mimalloc | 8,965,632 | 8.55 |
+| `peekmd.exe` 0.1.0 release, system allocator (`--no-default-features`) | 8,906,752 | 8.49 |
+
+0.2.0 is 2.7 MiB bigger. It adds the HTML reader and converter behind Open from URL
+(`dom_smoothie`, `htmd` and their HTML parser); the size breakdown below is from 0.1.0.
 
 The budget was 15 MiB; CI fails the release build above that. Where the bytes go is in
 [cargo bloat](#cargo-bloat).
@@ -48,7 +52,32 @@ The budget was 15 MiB; CI fails the release build above that. Where the bytes go
 "First run" is the first of the 9 runs in a batch. It is **not** a cold boot: the files and
 the exe were already in the OS file cache. PeekMD was not measured after a reboot.
 
-## Cold start (new process), in-process first paint
+## Cold start, 0.2.0: first frame and on screen
+
+`python tools/bench.py target\release\peekmd.exe <data> --runs 9 --typing 0 --cold-only`,
+release build of 0.2.0 (11,781,632 bytes), same machine.
+
+| File | First frame, median | Min–max | On screen, median | Min–max | File load | Peak working set |
+|---|---:|---:|---:|---:|---:|---:|
+| (no file) | 83.6 ms | 76.3–136.4 | 214.6 ms | 200.4–260.2 | – | 106.7 MB |
+| 1k.log | 84.4 ms | 77.9–89.8 | 217.9 ms | 201.1–233.8 | 0.2 ms | 108.7 MB |
+| sample.md | 88.0 ms | 72.9–113.2 | 219.4 ms | 203.4–238.8 | 0.1 ms | 112.4 MB |
+| big.md (4.6 MB) | 84.5 ms | 72.6–220.7 | 225.2 ms | 199.7–353.6 | 8.4 ms | 282.1 MB |
+| 10m.log | 84.9 ms | 77.7–111.7 | 223.2 ms | 209.3–249.3 | 16.2 ms | 141.6 MB |
+| 100m.log (mmap) | 78.9 ms | 75.4–89.1 | 217.0 ms | 201.0–234.1 | 0.7 ms | 213.9 MB |
+| 1g.log (mmap) | 90.0 ms | 71.3–100.3 | 227.0 ms | 207.5–231.8 | 0.7 ms | 509.7 MB |
+
+- "On screen" is new in 0.2.0. Since 0.2.0 a window stays cloaked until two frames have been
+  presented, the GPU has finished them and DWM has composed them (`vendor/gpui`, patch 2).
+  That removed a flash of an empty or see-through window at start-up, and it costs the
+  ~130 ms between the two columns. gpui calls back at the moment it uncloaks, and that time
+  is the "on screen" column.
+- Peak working set is now read at that moment rather than at the first frame, after the
+  hardware GPU device has been created, so it's higher than in the 0.1.0 table below.
+- The keystroke test was not run: it sends real key presses with `SendInput`, and the
+  machine was in use. The tables below that weren't re-measured are labelled 0.1.0.
+
+## Cold start (new process), in-process first paint, 0.1.0
 
 `python tools/bench.py target\release\peekmd.exe <data> --runs 9 --typing 200`
 
@@ -85,7 +114,7 @@ The cumulative times are `process_start_to_main` plus the times since `main` fro
 `--bench-startup`. Before the patches in `vendor/gpui/PEEKMD_PATCHES.md`, DirectWrite's font
 rescan (~70 ms) and the hardware GPU device (~70–90 ms) sat inside "GPUI platform ready".
 
-## Warm start (PeekMD already running)
+## Warm start (PeekMD already running), 0.1.0
 
 | File | Median | Min | Max |
 |---|---|---|---|
@@ -99,7 +128,7 @@ rescan (~70 ms) and the hardware GPU device (~70–90 ms) sat inside "GPUI platf
 9 runs each. The time runs from the second process's creation to the frame showing the file
 in the running window. It includes that process's loader time, which is most of it.
 
-## Keystroke latency
+## Keystroke latency, 0.1.0
 
 200 keys, release build:
 
@@ -115,7 +144,7 @@ in the running window. It includes that process's loader time, which is most of 
   changed. Applying a new parse to the preview takes 0.16 ms on average for big.md
   (measured with the fast profile).
 
-## Comparison with other editors (external timer)
+## Comparison with other editors (external timer), 0.1.0
 
 `peekbench --title <file> --runs N --settle 1500 -- <editor> <file>`. PeekMD: 7 runs, Notepad:
 5 runs. Peak working set is read 1.5 s after the window appears.
@@ -139,7 +168,7 @@ in the running window. It includes that process's loader time, which is most of 
 - Notepad sets its title before or after loading depending on the file. PeekMD sets it in
   the first frame, which already shows the file.
 
-## Memory after load
+## Memory after load, 0.1.0
 
 Measured 5 s after launching `peekmd.exe <file>` (process counters, 3 runs, release build). By
 then the hardware GPU has replaced WARP and big files are fully indexed.

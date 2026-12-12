@@ -2213,7 +2213,7 @@ impl Workspace {
         let names: &[&str] = if kind == 0 {
             &["FmtParagraph", "FmtH1", "FmtH2", "FmtH3", "FmtH4", "FmtH5", "FmtH6"]
         } else {
-            &["FmtCodeBlock", "FmtTable", "FmtImage", "FmtRule", "FmtMath", "FmtHighlight", "", "FmtNote", "FmtTip", "FmtWarning", "FmtDetails"]
+            &["FmtCodeBlock", "FmtTable", "FmtImage", "FmtRule", "FmtMath", "", "FmtNote", "FmtTip", "FmtWarning", "FmtDetails"]
         };
         let w = cx.weak_entity();
         let mut entries = Vec::new();

@@ -108,18 +108,41 @@ fn write_json(mut fields: Vec<(String, String)>) {
     }
 }
 
-/// First frame with the document painted. Returns true if the app should quit now.
+static FIRST_PAINT: std::sync::Mutex<Option<(f64, f64)>> = std::sync::Mutex::new(None);
+static VISIBLE_BITS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+/// gpui calls this when the window stops being cloaked (it is on screen from then on).
+pub fn on_reveal() {
+    let ms = peekmd_win::sys::ms_since_process_start();
+    VISIBLE_BITS.store(ms.to_bits(), std::sync::atomic::Ordering::Release);
+}
+
+pub fn visible_ms() -> Option<f64> {
+    let b = VISIBLE_BITS.load(std::sync::atomic::Ordering::Acquire);
+    (b != 0).then(|| f64::from_bits(b))
+}
+
+/// First frame with the document painted. Returns true in startup-bench mode: the caller
+/// then waits for the window to be shown and calls `write_startup`.
 pub fn first_paint() -> bool {
     let cfg = config();
     if !cfg.startup {
         return false;
     }
-    let ms = peekmd_win::sys::ms_since_process_start();
-    write_json(vec![
-        ("first_paint_ms_since_process_start".into(), format!("{ms:.2}")),
-        ("first_paint_ms_since_main".into(), format!("{:.2}", since_main())),
-    ]);
+    *FIRST_PAINT.lock().unwrap() = Some((peekmd_win::sys::ms_since_process_start(), since_main()));
     cfg.typing == 0
+}
+
+pub fn write_startup() {
+    let (ms, main) = FIRST_PAINT.lock().unwrap().unwrap_or((0.0, 0.0));
+    let mut f = vec![
+        ("first_paint_ms_since_process_start".into(), format!("{ms:.2}")),
+        ("first_paint_ms_since_main".into(), format!("{main:.2}")),
+    ];
+    if let Some(v) = visible_ms() {
+        f.push(("visible_ms_since_process_start".into(), format!("{v:.2}")));
+    }
+    write_json(f);
 }
 
 /// Start the typing benchmark thread; `done` is called (on that thread) when finished.

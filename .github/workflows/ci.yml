@@ -1,0 +1,30 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      # Long runner paths can hit MAX_PATH in the linker; keep the target dir short.
+      - name: Test
+        env:
+          CARGO_TARGET_DIR: C:\t
+        run: cargo test --profile fast --workspace --exclude gpui
+
+      - name: Build
+        env:
+          CARGO_TARGET_DIR: C:\t
+        run: cargo build --profile fast -p peekmd-app

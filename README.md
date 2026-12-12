@@ -1,221 +1,251 @@
-# PeekMD
+<p align="center">
+  <img src="docs/readme/cover.png" alt="PeekMD: a Markdown and text editor for Windows, split view with the formatting toolbar open" width="100%">
+</p>
 
-A fast Markdown and text viewer/editor for Windows, written in Rust.
+<p align="center">
+  A Markdown and text editor for Windows, written in Rust and drawn on the GPU.<br>
+  It opens a 1 GiB log as quickly as a one-line note, and the whole app is one 11 MiB exe.
+</p>
 
-- **Fast startup.** The first frame with the file appears in about 90 ms from process start.
-  If PeekMD is already running, a new file appears in about 25 ms.
-- **Large files.** Files of 64 MiB or more are memory-mapped and open in under 1 ms of
-  load time, including 1 GiB logs. Only the visible lines are decoded and drawn.
-- **Native Markdown preview.** No browser engine. Split view or toggle, synced scroll, an
-  outline, and a Zen mode.
-- **Portable.** A single exe of about 8.7 MiB, no telemetry, MIT licensed. The only network
-  use is downloading images that a Markdown file links on the web (`remote_images = false`
-  turns it off).
+<div align="center">
 
-Measured numbers and method are in [BENCHMARKS.md](BENCHMARKS.md). Design decisions and
-rejected alternatives are in [STACK.md](STACK.md).
+| 218 ms | 1 GiB | 11.2 MiB | 0 |
+|:---:|:---:|:---:|:---:|
+| launch to file on screen (median) | logs open memory-mapped | one portable exe | telemetry calls |
 
-## First run
+[![Release](https://img.shields.io/github/v/release/Poissac9/peekmd?labelColor=232326&color=ff6a1a)](https://github.com/Poissac9/peekmd/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Poissac9/peekmd/total?labelColor=232326&color=ff6a1a)](https://github.com/Poissac9/peekmd/releases)
+[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-ff6a1a?labelColor=232326)](#install)
+[![License](https://img.shields.io/badge/license-MIT-ff6a1a?labelColor=232326)](LICENSE)
 
-PeekMD opens maximized with only the text: no line numbers, no sidebar, no address row or
-toolbar. Markdown files open in the viewer, full window. The eye, code and split buttons in
-the title bar switch between viewer, source and both side by side, and the last choice is
-kept. The ⌘ button at the top left opens the command palette (also Ctrl+Shift+P or F1); Esc
-or a click outside closes it. The chevron in the title bar shows the address row and toolbar; Ctrl+B shows the
-sidebar; line numbers are in the palette and Settings. Whatever you open or turn on is
-remembered: tabs, layout (sidebar, view, Zen, toolbar), window position and size,
-word wrap, line numbers and synced scroll. Each file keeps its own view (viewer, split or
-editor), its own split divider position, word wrap, sidebar, zoom and its place (caret and scroll, in
-the editor and the viewer), so it reopens exactly as you left it and changing one file
-leaves the others as they were. Drag the split divider to resize; double-click it for half
-and half. The whole title bar drags the window, like other Windows apps.
+[![Download peekmd.exe](https://img.shields.io/badge/Download-peekmd.exe-ff6a1a?style=for-the-badge&logo=windows&logoColor=white&labelColor=232326)](https://github.com/Poissac9/peekmd/releases/latest/download/peekmd.exe)
 
-**Quick setup** is a dialog that appears once, on first run. Esc, the X button or a click
-outside closes it. The wand button at the bottom left of the status bar (or "Quick setup" in
-the palette) opens it again. Each switch does one thing and can be turned off again:
+[![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-berlyoge-ffdd00?style=flat-square&logo=buymeacoffee&logoColor=black&labelColor=232326)](https://buymeacoffee.com/berlyoge)
 
-| Switch | What it does |
-|---|---|
-| Open Markdown and text files in PeekMD | registers PeekMD and opens Windows' Default apps page, where you pick it (Windows doesn't let apps set this themselves) |
-| "Open with PeekMD" in Explorer | right-click entry on every file (HKCU, no admin) |
-| Keep running in the background | the process stays after the last window closes, so files open in about 25 ms |
-| Reopen your files | session restore |
-| Start with Windows | `HKCU\...\Run` entry that starts `peekmd --background` (no window) |
-| Save automatically | autosave after 10 s of quiet |
-| Source next to the preview | Markdown opens in split view |
-| One window, many tabs | single instance |
+</div>
 
-## Features
+> [!NOTE]
+> The exe isn't code-signed yet, so Windows SmartScreen shows "Windows protected your PC" the
+> first time. Click **More info**, then **Run anyway**. Every release is built by
+> [GitHub Actions](.github/workflows/release.yml) from the tagged source.
 
-- **Opening files:**
-  - command-line arguments
-  - drag and drop onto the window: a "Drop to open" card over a blurred copy of the window
-  - Ctrl+O
-  - Explorer "Open with" (`peekmd --register`)
-  - a second launch hands its files to the running window over a named pipe
-- **Editing:**
-  - grouped undo/redo
-  - find/replace with case, whole-word and regex options, on a worker thread
-  - go to line
-  - tabs; right-click a tab for New tab, Close tab, Close other tabs, Close tabs to the right
-  - session restore; each file reopens in the view it was last read in (viewer, split or
-    editor)
-  - crash recovery of unsaved buffers every 3 s
-  - optional autosave
-  - encoding and line endings preserved byte for byte
-- **Markdown:**
-  - GFM tables, task lists (click to toggle), strikethrough, footnotes, `> [!NOTE]` callouts
-  - code highlighting
-  - lazy-loaded local images; click one to open it
-  - clickable links and heading anchors; bare `https://` and `www.` addresses become links
-  - select text with the mouse (double-click a word, triple-click a paragraph) and copy it
-  - right-click menu in the viewer: Copy, Select all, Open/Copy link, Open image, Copy image
-  - right-click menu in the editor: Cut, Copy, Paste, Select all, Delete, Undo, Redo
-    (as a bitmap and PNG, so it pastes into Paint, Word, browsers and chat apps), Copy image
-    address
-  - arrow keys, Page Up/Down, Space and Home/End scroll the viewer
-  - floating outline: a dash per heading on the viewer's right edge (the current section in
-    the accent colour); hover it for the list of headings, click one to jump there
-  - outline sidebar; the × on an Open or Recent entry closes that file (Recent forgets it)
-  - Zen mode (F11)
-- **Large-file mode:**
-  - memory-mapped, read-only above 512 MiB
-  - background line index with progress in the status bar
-  - tail-follow (Shift+F, or the toolbar button) for growing logs
-  - go to line anywhere in the file
-- **Look and comfort:**
-  - dark and light themes that follow the system setting
-  - Ctrl+wheel zoom
-  - per-monitor DPI
-  - command palette (Ctrl+Shift+P or F1)
-  - overlay scrollbars in the editor, preview and sidebar: thin until hovered, hidden 1 s
-    after scrolling, a 16 px grab strip, track click jumps there and keeps dragging, search
-    hits and the cursor line marked on the editor's track; always visible when Windows'
-    "Always show scrollbars" is on. In split view with synced scroll there is one bar, the
-    preview's, and either pane drives both
-  - a panic writes `crash.log` next to the session (`%LOCALAPPDATA%\PeekMD`); nothing is sent
+|  |  |  |
+|---|---|---|
+| **No browser inside.** Markdown is parsed in Rust and laid out by PeekMD itself. There's no WebView, Electron or Chromium. | **Big files stay cheap.** Files of 64 MiB and up are memory-mapped and only the lines on screen are decoded. A 1 GiB log uses about 150 MB of private memory. | **It remembers.** Each file reopens with its own view, zoom, split, word wrap, scroll position and selected text. |
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/readme/light.png">
+  <img src="docs/readme/viewer.png" alt="The PeekMD viewer showing the example tour document">
+</picture>
+
+## How fast
+
+<img src="docs/readme/speed.png" alt="Bar chart: every file, from 571 bytes to 1 GiB, is on screen 217 to 227 ms after launch" width="100%">
+
+File size barely moves the number. The window holds itself back until the first frames are
+composed, so you never see an empty or half-drawn window; the first frame itself is ready at
+about 85 ms. All numbers are medians of 9 cold starts on one laptop (Core Ultra 9 275HX,
+Windows 11).
+
+<details>
+<summary>Every measurement</summary>
+
+`python tools/bench.py target\release\peekmd.exe <data> --runs 9 --typing 0 --cold-only`,
+release build of 0.2.0, 11,781,632 bytes:
+
+| File | First frame, median | Min–max | On screen, median | Min–max | File load | Peak working set |
+|---|---:|---:|---:|---:|---:|---:|
+| (no file) | 83.6 ms | 76.3–136.4 | 214.6 ms | 200.4–260.2 | – | 106.7 MB |
+| 1k.log | 84.4 ms | 77.9–89.8 | 217.9 ms | 201.1–233.8 | 0.2 ms | 108.7 MB |
+| sample.md | 88.0 ms | 72.9–113.2 | 219.4 ms | 203.4–238.8 | 0.1 ms | 112.4 MB |
+| big.md (4.6 MB) | 84.5 ms | 72.6–220.7 | 225.2 ms | 199.7–353.6 | 8.4 ms | 282.1 MB |
+| 10m.log | 84.9 ms | 77.7–111.7 | 223.2 ms | 209.3–249.3 | 16.2 ms | 141.6 MB |
+| 100m.log (mmap) | 78.9 ms | 75.4–89.1 | 217.0 ms | 201.0–234.1 | 0.7 ms | 213.9 MB |
+| 1g.log (mmap) | 90.0 ms | 71.3–100.3 | 227.0 ms | 207.5–231.8 | 0.7 ms | 509.7 MB |
+
+"On screen" is the moment the window stops being cloaked, recorded by PeekMD itself. Method,
+keystroke latency, memory over time and the Notepad comparison are in
+[BENCHMARKS.md](BENCHMARKS.md).
+
+</details>
+
+## What it does
+
+### Write Markdown without memorising it
+
+The toolbar next to undo and redo has bold, italic, strikethrough, code, links, headings,
+lists, tasks, quotes, code blocks, tables, images, GitHub callouts, collapsible sections and
+clear formatting. Every button has a shortcut, shown when you hover it. Each command is one
+undo step and toggles: press Ctrl+B on bold text and it's plain again.
+
+Smaller things that save typing:
+
+- Select a word and type `*`, `` ` ``, `~`, `_`, `[`, `(` or `"`: the word gets wrapped instead of replaced.
+- Paste a link over selected words and they become `[words](link)`.
+- Enter continues a list, a numbered list or a task list. Enter on an empty item ends it.
+- Right-click in the editor for the same commands as two rows of icons.
+
+<img src="docs/readme/split.png" alt="Split view: Markdown source with the formatting toolbar on the left, the rendered page on the right" width="100%">
+
+### Open a link as a document
+
+Ctrl+Shift+O takes a web address and opens it as a new Markdown tab:
+
+- X posts and long-form X Articles, through the public [FxTwitter](https://github.com/FxEmbed/FxEmbed) API: text, images, video posters, quoted posts, embedded posts and code blocks.
+- GitHub: a file link opens the raw file, a repository link opens its README, gists work too.
+- Raw `.md` and `.txt` files anywhere on the web.
+- Any other page, reduced to its readable part with [dom_smoothie](https://github.com/niklak/dom_smoothie) and converted with [htmd](https://github.com/letmutex/htmd).
+
+The tab stays unsaved until you press Ctrl+S, and Save suggests a file name from the title.
+
+<p>
+  <img src="docs/readme/open-url.png" alt="The Open from URL bar with an X post link typed in" width="49%">
+  <img src="docs/readme/webpage.png" alt="The Rust 1.83.0 release post opened from its URL as Markdown" width="49%">
+</p>
+
+The page shown is the Rust 1.83.0 announcement from blog.rust-lang.org (MIT / Apache-2.0).
+
+### Open the files other editors give up on
+
+Files of 64 MiB or more are memory-mapped. The first screen appears at once while a
+background thread counts the lines, and from 512 MiB up the view is read-only. Shift+F
+follows a growing log like `tail -f`. Go to line works anywhere in the file.
+
+<img src="docs/readme/bigfile.png" alt="A 1 GiB log open in PeekMD: 9,847,695 lines, opened in 75 ms" width="100%">
+
+### Everything else
+
+- Viewer: GFM tables, task lists you can tick, footnotes, `> [!NOTE]` callouts, code highlighting, local and web images, heading anchors, a floating outline on the right edge, text selection and copy, Zen mode (F11).
+- Editor: grouped undo, find and replace with regex on a worker thread, go to line, tabs, crash recovery every 3 s, optional autosave, encodings and line endings kept byte for byte.
+- Untitled tabs are named after their first line (up to 60 characters) instead of "Untitled".
+- Rename a file with F2. Rename `notes.txt` to `notes.md` and the viewer opens.
+- Middle-click autoscroll, the way Windows apps do it: click the wheel and move the mouse, or hold the wheel and drag. Any click or key stops it.
+- Auto-update. PeekMD checks GitHub Releases 30 s after it starts and then every 2 hours. It downloads a new version in the background, then asks you to restart. Your tabs come back.
+
+<p align="center">
+  <img src="docs/readme/update.png" alt="The update notice: Important update, PeekMD 0.3.0, with Restart and Later buttons" width="460">
+</p>
+
+## Install
+
+Download [`peekmd.exe`](https://github.com/Poissac9/peekmd/releases/latest/download/peekmd.exe)
+and run it from anywhere; it needs no installer and no admin rights. Settings go to
+`%APPDATA%\PeekMD`, the session and caches to `%LOCALAPPDATA%\PeekMD`.
+
+On first run a Quick setup card offers to make PeekMD the app for `.md` and `.txt` files, add
+"Open with PeekMD" to Explorer, keep it running in the background (files then open in about
+25 ms) and start it with Windows. Every switch can be turned off again from the same card
+(the wand at the bottom left).
+
+Windows 10 or 11, x64.
 
 ## Keys
 
 | Keys | Action |
 |---|---|
-| Ctrl+O / Ctrl+S / Ctrl+Shift+S | Open / Save / Save as |
-| Ctrl+N or Ctrl+T, Ctrl+W | New tab, close tab |
-| ↑ / ↓, Page Up / Page Down, Space, Home / End (viewer) | Scroll the Markdown viewer |
-| Ctrl+C, Ctrl+A (viewer) | Copy the selected text, select all |
-| Ctrl+Tab, Ctrl+Shift+Tab | Next / previous tab |
-| Ctrl+F, Ctrl+H, F3 / Shift+F3 | Find, replace, next / previous match |
+| Ctrl+O, Ctrl+S, Ctrl+Shift+S | Open, save, save as |
+| Ctrl+Shift+O | Open a link or X post |
+| F2 | Rename the file |
+| Ctrl+N, Ctrl+W, Ctrl+Tab | New tab, close tab, next tab |
+| Ctrl+E | Cycle viewer, editor and split |
+| Ctrl+F, Ctrl+H, F3 | Find, replace, next match |
 | Ctrl+G | Go to line |
-| Ctrl+E | Cycle editor / split / preview |
-| Ctrl+B | Toggle sidebar |
-| F11 | Zen mode |
-| Ctrl+= / Ctrl+- / Ctrl+0, Ctrl+wheel | Zoom |
-| Alt+Z | Toggle word wrap |
-| Shift+F (large read-only file) | Tail-follow |
-| F5 | Reload from disk |
-| Ctrl+, | Open settings |
 | Ctrl+Shift+P or F1 | Command palette |
+| F11 | Zen mode |
+| Ctrl+wheel, Ctrl+= / Ctrl+- / Ctrl+0 | Zoom (per file) |
+| Middle click | Autoscroll |
+
+In the Markdown editor:
+
+| Keys | Format |
+|---|---|
+| Ctrl+B, Ctrl+I, Ctrl+Shift+X, Ctrl+\` | Bold, italic, strikethrough, inline code |
+| Ctrl+K, Ctrl+Shift+I | Link (uses the link on the clipboard), image |
+| Ctrl+Alt+1 … 6, Ctrl+Alt+0 | Heading 1–6, normal text |
+| Ctrl+Shift+8, 7, 9, Q | Bulleted, numbered, task list, quote |
+| Ctrl+Alt+C, Ctrl+Alt+M, Ctrl+Alt+T, Ctrl+Alt+- | Code block, math block, table, divider |
+| Ctrl+\\ | Clear formatting |
+
+Ctrl+B toggles the sidebar everywhere except the Markdown editor, where it means bold.
 
 ## Settings
 
-Settings live in `%APPDATA%\PeekMD\settings.toml`. Ctrl+, creates the file with the
-defaults below and opens it. Changes apply as soon as you save the file, without a restart.
-
-Session and recovery data live in `%LOCALAPPDATA%\PeekMD\`.
+`Ctrl+,` opens `%APPDATA%\PeekMD\settings.toml`. Saving it applies the change at once.
 
 ```toml
 theme = "system"            # "system" | "dark" | "light"
 font_family = "Cascadia Mono"
-font_size = 14.0
+font_size = 15.0
 word_wrap = true
-line_numbers = true
+line_numbers = false
 tab_size = 4
 insert_spaces = true
 markdown_view = "preview"   # "editor" | "split" | "preview"
 sync_scroll = true
-sidebar = true
+sidebar = false
 large_file_mb = 64          # memory-map files this size or bigger
 recovery_interval_secs = 3
 autosave_secs = 0           # 0 = off
 restore_session = true
 stay_resident = false       # keep the process alive after the last window closes
 single_instance = true
-remote_images = true        # show web images linked from Markdown (cached in %LOCALAPPDATA%\PeekMD\images)
+remote_images = true        # show web images linked from Markdown
+auto_update = true          # check GitHub Releases for a new version
 ```
 
-Environment variables (diagnostics):
+## Privacy
 
-| Variable | Effect |
-|---|---|
-| `PEEKMD_TRACE_STARTUP=1` | Print startup phase timings to stderr |
-| `PEEKMD_GPU=high-performance` | Use the discrete GPU (default: integrated, lower power) |
-| `PEEKMD_NO_WARP_START=1` | Draw the first frame on the hardware GPU instead of WARP |
+PeekMD sends no telemetry and has no account. It goes online in three cases, and
+[PRIVACY.md](PRIVACY.md) lists exactly what each request contains:
 
-## Command line
+1. Web images in a Markdown file you open (`remote_images = false` stops it).
+2. The update check against `api.github.com` (`auto_update = false` stops it).
+3. A link you open with Ctrl+Shift+O. X links go through `api.fxtwitter.com`.
 
-```
-peekmd [FILES...] [OPTIONS]
-  --new-instance         don't hand files to an already running PeekMD
-  --register             add PeekMD to Explorer's "Open with" (current user, no admin)
-  --unregister           remove that registration
-  --background           start without a window and stay resident (used by Start with Windows)
-  --bench-startup        print startup timing + memory as JSON at the first frame, then exit
-  --bench-typing N       inject N keystrokes with SendInput and report keystroke→frame latency
-  --bench-out PATH       write bench JSON to PATH instead of stdout
-  --bench-forward PATH   (warm path) forward FILES to the running instance; it writes
-                         process-start→frame time to PATH
-```
+## Build
 
-Windows doesn't let programs make themselves the default app. After `--register`, choose
-PeekMD once in Explorer under "Open with → Choose another app → Always".
-
-## Building
-
-Requirements:
-
-- **Rust**: stable toolchain, MSVC target. Built and measured with rustc 1.100.1; minimum
-  supported version 1.88 (edition 2024).
-- **Visual Studio 2022 Build Tools** with the "Desktop development with C++" workload: MSVC
-  v143 (built with 14.44) plus a Windows 10/11 SDK. GPUI compiles its HLSL shaders with the
-  SDK's `fxc.exe`, so the SDK is required.
-- Runs on Windows 10 and 11, x64. Tested on Windows 11 build 26300.
+Rust stable with the MSVC toolchain, and Visual Studio 2022 Build Tools with the Windows SDK
+(GPUI compiles its shaders with the SDK's `fxc.exe`).
 
 ```powershell
-cargo build --release -p peekmd-app        # target\release\peekmd.exe (fat LTO, slow)
-cargo build --profile fast -p peekmd-app   # target\fast\peekmd.exe (no LTO, quick rebuilds)
-cargo test --profile fast -p peekmd-core -p peekmd-md -p peekmd-win -p peekmd-app
+cargo build --release -p peekmd-app          # target\release\peekmd.exe
+cargo build --profile fast -p peekmd-app     # no LTO, for quick rebuilds
+cargo test --workspace --exclude gpui
 ```
 
-If the linker reports paths that are too long, set a short target directory first, for
-example `$env:CARGO_TARGET_DIR = "C:\t"`.
+If the linker complains about long paths, set `$env:CARGO_TARGET_DIR = "C:\t"` first.
 
-GPUI 0.2.2 is vendored under `vendor/gpui` with startup patches; see
-[vendor/gpui/PEEKMD_PATCHES.md](vendor/gpui/PEEKMD_PATCHES.md).
-
-### Layout
+## Under the hood
 
 ```
-crates/peekmd-core   document model, mmap, encodings, search, undo, highlighter (UI-free)
-crates/peekmd-md     Markdown → block list, TOC, block diff (UI-free)
-crates/peekmd-win    named-pipe single instance, HKCU registration, process timing
-crates/peekmd-app    the GPUI application (binary: peekmd)
-tools/peekbench      external launch→window timer for any editor
-tools/bench.py       reproduces BENCHMARKS.md; tools/gen_data.py makes its input files
+crates/peekmd-core   document model, memory mapping, encodings, search, undo, highlighter,
+                     Markdown formatting commands (no UI)
+crates/peekmd-md     Markdown to blocks, outline, block diff (no UI)
+crates/peekmd-web    links to Markdown: X posts and Articles, web pages, GitHub; release check
+crates/peekmd-win    single instance over a named pipe, Explorer registration, downloads
+crates/peekmd-app    the GPUI application
+vendor/gpui          Zed's GPUI 0.2.2 with start-up patches (vendor/gpui/PEEKMD_PATCHES.md)
 ```
 
-## Benchmarks
+The UI runs on [GPUI](https://www.gpui.rs/), the framework behind the Zed editor, with
+DirectX 11 and DirectComposition on Windows. Markdown is parsed by
+[pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark), text is held in a
+[ropey](https://github.com/cessen/ropey) rope, and large files are read through `memmap2`.
+Why each piece was picked, and what was tried and dropped, is in [STACK.md](STACK.md).
 
-```powershell
-python tools/gen_data.py bench-data
-python tools/bench.py target\release\peekmd.exe bench-data --runs 9 --typing 200
-target\release\peekbench.exe --title sample.md --runs 7 -- target\release\peekmd.exe bench-data\sample.md
-```
+## Status
 
-## Releases
+PeekMD is young. It's used daily on Windows 11 by its author, but it has had little testing
+on other machines yet. Bugs and ideas go in
+[Issues](https://github.com/Poissac9/peekmd/issues); see [CONTRIBUTING.md](CONTRIBUTING.md)
+for pull requests.
 
-`.github/workflows/release.yml` runs the tests and the release build on `windows-latest`. It
-fails if the exe is over 15 MiB, uploads the exe and a zip as artifacts, and attaches them
-to the GitHub release when a `v*` tag is pushed.
+Not there yet: spell check, a WYSIWYG mode that edits the rendered page directly, macOS and
+Linux builds.
+
+## Support
+
+If PeekMD saves you time, you can [buy me a coffee](https://buymeacoffee.com/berlyoge).
 
 ## License
 

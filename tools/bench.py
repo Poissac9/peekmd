@@ -1,6 +1,8 @@
 """Reproduce the numbers in BENCHMARKS.md.
 
-    python tools/bench.py <peekmd.exe> <data-dir> [--runs N] [--typing N] [--warm-only]
+    python tools/bench.py <peekmd.exe> <data-dir> [--runs N] [--typing N] [--warm-only] [--cold-only]
+
+--typing 0 skips the keystroke test (it sends real key presses with SendInput).
 
 <data-dir> must contain 1k.log, 10m.log, 100m.log, 1g.log, sample.md and big.md
 (tools/gen_data.py creates them). Uses PeekMD's in-process --bench-startup /
@@ -12,7 +14,8 @@ import json, os, statistics, subprocess, sys, tempfile, time
 
 # isolated settings/session so a user's own session or settings don't change the numbers
 _home = os.path.join(tempfile.gettempdir(), "peekmd-bench-home")
-ENV = dict(os.environ, APPDATA=os.path.join(_home, "roaming"), LOCALAPPDATA=os.path.join(_home, "local"))
+ENV = dict(os.environ, APPDATA=os.path.join(_home, "roaming"), LOCALAPPDATA=os.path.join(_home, "local"),
+           PEEKMD_NO_UPDATE="1", PEEKMD_NO_ACTIVATE="1")
 
 FILES = ["1k.log", "sample.md", "big.md", "10m.log", "100m.log", "1g.log"]
 
@@ -35,11 +38,12 @@ def main():
     print(f"exe {exe} ({os.path.getsize(exe) / 1048576:.2f} MiB), {runs} runs each\n")
     if "--warm-only" not in sys.argv:
         cold(exe, data, runs, typing, out)
-    warm(exe, data, runs, out)
+    if "--cold-only" not in sys.argv:
+        warm(exe, data, runs, out)
 
 
 def cold(exe, data, runs, typing, out):
-    print(f"{'file':<12}{'first run':>11}{'median':>9}{'min':>8}{'max':>8}{'load':>9}{'peak WS':>10}")
+    print(f"{'file':<12}{'first run':>11}{'median':>9}{'min':>8}{'max':>8}{'load':>9}{'peak WS':>10}{'on screen':>11}{'(min-max)':>16}")
     for name in ["(none)", *FILES]:
         args = ["--bench-startup", "--new-instance"]
         if name != "(none)":
@@ -51,8 +55,12 @@ def cold(exe, data, runs, typing, out):
         t = [r["first_paint_ms_since_process_start"] for r in rs]
         load = statistics.median([r.get("document_load_ms", 0.0) for r in rs])
         ws = statistics.median([r["peak_working_set_mb"] for r in rs])
-        print(f"{name:<12}{t[0]:>9.1f}ms{statistics.median(t):>7.1f}ms{min(t):>6.1f}ms{max(t):>6.1f}ms{load:>7.1f}ms{ws:>8.1f}MB")
+        v = [r["visible_ms_since_process_start"] for r in rs if "visible_ms_since_process_start" in r]
+        vis = f"{statistics.median(v):>9.1f}ms {min(v):>6.1f}-{max(v):.1f}" if v else "       n/a"
+        print(f"{name:<12}{t[0]:>9.1f}ms{statistics.median(t):>7.1f}ms{min(t):>6.1f}ms{max(t):>6.1f}ms{load:>7.1f}ms{ws:>8.1f}MB{vis}")
     print()
+    if typing == 0:
+        return
     for name in ["sample.md", "big.md", "10m.log"]:
         r = run(exe, ["--bench-typing", str(typing), "--new-instance", os.path.join(data, name)], out)
         a, b = r["sendinput_to_present_ms"], r["handler_to_present_ms"]

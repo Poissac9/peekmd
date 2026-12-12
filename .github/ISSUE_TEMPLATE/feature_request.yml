@@ -1,0 +1,15 @@
+name: Idea
+description: Suggest something PeekMD should do
+labels: [enhancement]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The task, not the solution. "I keep a 2 GB log open and want to filter it by level" beats "add a filter box".
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: How you'd like it to work

@@ -41,7 +41,7 @@ actions!(
 );
 
 // Markdown formatting (source editor of .md files); see peekmd_core::mdfmt
-actions!(editor, [FmtBold, FmtItalic, FmtStrike, FmtCode, FmtHighlight, FmtLink, FmtImage, FmtParagraph, FmtH1, FmtH2, FmtH3, FmtH4, FmtH5, FmtH6, FmtBullet, FmtNumbered, FmtTask, FmtQuote, FmtCodeBlock, FmtMath, FmtTable, FmtRule, FmtNote, FmtTip, FmtWarning, FmtDetails, FmtClear]);
+actions!(editor, [FmtBold, FmtItalic, FmtStrike, FmtCode, FmtLink, FmtImage, FmtParagraph, FmtH1, FmtH2, FmtH3, FmtH4, FmtH5, FmtH6, FmtBullet, FmtNumbered, FmtTask, FmtQuote, FmtCodeBlock, FmtMath, FmtTable, FmtRule, FmtNote, FmtTip, FmtWarning, FmtDetails, FmtClear]);
 
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Editor");
@@ -103,7 +103,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("ctrl-i", FmtItalic, m),
         KeyBinding::new("ctrl-shift-x", FmtStrike, m),
         KeyBinding::new("ctrl-`", FmtCode, m),
-        KeyBinding::new("ctrl-shift-h", FmtHighlight, m),
         KeyBinding::new("ctrl-k", FmtLink, m),
         KeyBinding::new("ctrl-shift-i", FmtImage, m),
         KeyBinding::new("ctrl-alt-0", FmtParagraph, m),
@@ -1447,7 +1446,6 @@ impl EntityInputHandler for Editor {
                 "*" => Some(Fmt::Italic),
                 "`" => Some(Fmt::Code),
                 "~" => Some(Fmt::Strike),
-                "=" => Some(Fmt::Highlight),
                 _ => None,
             };
             if let Some(f) = wrap {
@@ -1559,7 +1557,6 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &FmtItalic, _, cx| e.format(Fmt::Italic, cx)))
             .on_action(cx.listener(|e, _: &FmtStrike, _, cx| e.format(Fmt::Strike, cx)))
             .on_action(cx.listener(|e, _: &FmtCode, _, cx| e.format(Fmt::Code, cx)))
-            .on_action(cx.listener(|e, _: &FmtHighlight, _, cx| e.format(Fmt::Highlight, cx)))
             .on_action(cx.listener(|e, _: &FmtLink, _, cx| { let url = e.clipboard_url(cx); e.format(Fmt::Link(url), cx) }))
             .on_action(cx.listener(|e, _: &FmtImage, _, cx| e.format(Fmt::Image, cx)))
             .on_action(cx.listener(|e, _: &FmtParagraph, _, cx| e.format(Fmt::Heading(0), cx)))
@@ -2127,7 +2124,6 @@ pub const FORMATS: &[(&str, &str, &str, &str)] = &[
     ("FmtItalic", "Italic", "italic", "ctrl-i"),
     ("FmtStrike", "Strikethrough", "strike", "ctrl-shift-x"),
     ("FmtCode", "Inline code", "code", "ctrl-`"),
-    ("FmtHighlight", "Highlight", "highlighter", "ctrl-shift-h"),
     ("FmtLink", "Link", "link", "ctrl-k"),
     ("FmtImage", "Image", "image", "ctrl-shift-i"),
     ("FmtParagraph", "Normal text", "type", "ctrl-alt-0"),
@@ -2152,40 +2148,6 @@ pub const FORMATS: &[(&str, &str, &str, &str)] = &[
     ("FmtClear", "Clear formatting", "eraser", "ctrl-\\"),
 ];
 
-/// The action for a FORMATS entry.
-pub fn format_action(name: &str) -> Option<Box<dyn gpui::Action>> {
-    Some(match name {
-        "FmtBold" => Box::new(FmtBold),
-        "FmtItalic" => Box::new(FmtItalic),
-        "FmtStrike" => Box::new(FmtStrike),
-        "FmtCode" => Box::new(FmtCode),
-        "FmtHighlight" => Box::new(FmtHighlight),
-        "FmtLink" => Box::new(FmtLink),
-        "FmtImage" => Box::new(FmtImage),
-        "FmtParagraph" => Box::new(FmtParagraph),
-        "FmtH1" => Box::new(FmtH1),
-        "FmtH2" => Box::new(FmtH2),
-        "FmtH3" => Box::new(FmtH3),
-        "FmtH4" => Box::new(FmtH4),
-        "FmtH5" => Box::new(FmtH5),
-        "FmtH6" => Box::new(FmtH6),
-        "FmtBullet" => Box::new(FmtBullet),
-        "FmtNumbered" => Box::new(FmtNumbered),
-        "FmtTask" => Box::new(FmtTask),
-        "FmtQuote" => Box::new(FmtQuote),
-        "FmtCodeBlock" => Box::new(FmtCodeBlock),
-        "FmtMath" => Box::new(FmtMath),
-        "FmtTable" => Box::new(FmtTable),
-        "FmtRule" => Box::new(FmtRule),
-        "FmtNote" => Box::new(FmtNote),
-        "FmtTip" => Box::new(FmtTip),
-        "FmtWarning" => Box::new(FmtWarning),
-        "FmtDetails" => Box::new(FmtDetails),
-        "FmtClear" => Box::new(FmtClear),
-        _ => return None,
-    })
-}
-
 impl Editor {
     /// Run a FORMATS entry by its action name (toolbar and menus call this directly, so it
     /// works whichever pane has the keyboard).
@@ -2196,7 +2158,6 @@ impl Editor {
             "FmtItalic" => Fmt::Italic,
             "FmtStrike" => Fmt::Strike,
             "FmtCode" => Fmt::Code,
-            "FmtHighlight" => Fmt::Highlight,
             "FmtImage" => Fmt::Image,
             "FmtParagraph" => Fmt::Heading(0),
             "FmtH1" => Fmt::Heading(1),

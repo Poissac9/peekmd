@@ -3,7 +3,6 @@ name: release
 on:
   push:
     tags: ["v*"]
-  pull_request:
   workflow_dispatch:
 
 permissions:
@@ -26,7 +25,7 @@ jobs:
       - name: Test
         env:
           CARGO_TARGET_DIR: C:\t
-        run: cargo test --profile fast -p peekmd-core -p peekmd-md -p peekmd-win -p peekmd-app
+        run: cargo test --profile fast --workspace --exclude gpui
 
       - name: Build release
         env:
@@ -55,6 +54,7 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
+          generate_release_notes: true
           files: |
             dist/peekmd.exe
             peekmd-windows-x64.zip

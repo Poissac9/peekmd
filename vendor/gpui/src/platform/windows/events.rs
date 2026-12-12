@@ -1259,6 +1259,9 @@ impl WindowsWindowInner {
                 windows::Win32::Graphics::Dwm::DwmFlush().log_err();
             }
             super::util::set_dwm_cloak(handle, false);
+            if let Some(f) = crate::PEEKMD_ON_REVEAL.get() {
+                f();
+            }
         }
         self.state.borrow_mut().callbacks.request_frame = Some(request_frame);
         unsafe { ValidateRect(Some(handle), None).ok().log_err() };

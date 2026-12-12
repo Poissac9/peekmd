@@ -120,8 +120,20 @@ fn install_crash_log() {
     }));
 }
 
+/// Startup bench: keep drawing until the window is shown, then report and quit.
+fn wait_visible(window: &mut gpui::Window, cx: &mut gpui::App, t0: std::time::Instant) {
+    if bench::visible_ms().is_some() || t0.elapsed() > std::time::Duration::from_secs(3) {
+        bench::write_startup();
+        cx.quit();
+        return;
+    }
+    window.refresh();
+    window.on_next_frame(move |w, cx| wait_visible(w, cx, t0));
+}
+
 fn main() {
     bench::mark_main();
+    let _ = gpui::PEEKMD_ON_REVEAL.set(bench::on_reveal);
     install_crash_log();
     std::thread::spawn(update::clean_up);
     let args = match parse_args() {
@@ -328,7 +340,7 @@ fn open_window_with(
         let ws2 = ws.clone();
         window.on_next_frame(move |window, cx| {
             if bench::first_paint() {
-                cx.quit();
+                wait_visible(window, cx, std::time::Instant::now());
                 return;
             }
             if bench::config().typing > 0 {

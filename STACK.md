@@ -19,8 +19,9 @@ on reasoning rather than a measurement, the text says so.
 
 | Crate | Contains | UI-free | Tests |
 |---|---|---|---|
-| `peekmd-core` | Document model (rope or memory map), encodings, line endings, sparse line index, search/replace, grouped undo, highlighter | yes | 30 unit tests, including a proptest |
+| `peekmd-core` | Document model (rope or memory map), encodings, line endings, sparse line index, search/replace, grouped undo, highlighter, Markdown formatting commands | yes | 30 unit tests, including a proptest |
 | `peekmd-md` | Markdown to a flat, renderer-independent block list with TOC and anchors; block diff for incremental preview updates | yes | 12 |
+| `peekmd-web` | Links to Markdown: X posts and Articles (FxTwitter JSON), readable web pages (dom_smoothie + htmd), GitHub raw/README links; GitHub release parsing for the updater | yes | 11 |
 | `peekmd-win` | Single instance over a named pipe, per-user "Open with" registration (HKCU), process timing, SendInput | Win32 only | 1 |
 | `peekmd-app` | GPUI window: editor, native preview, workspace, settings, session/recovery, bench hooks | n/a | 1 |
 | `tools/peekbench` | External launch-to-window timer for any editor | n/a | n/a |

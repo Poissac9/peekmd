@@ -85,6 +85,7 @@ pub struct Preview {
     pub version: u64,
     pub base_dir: Option<PathBuf>,
     pub theme: Theme,
+    auto: Option<crate::autoscroll::AutoScroll>,
     pub ui_font: SharedString,
     pub code_font: SharedString,
     pub zen: bool,
@@ -148,6 +149,7 @@ impl Preview {
             parsed: false,
             base_dir: None,
             theme,
+            auto: None,
             ui_font,
             code_font,
             zen: false,
@@ -1007,6 +1009,8 @@ impl Render for Preview {
             reg: self.reg.clone(),
         });
         let menu = self.render_menu(cx);
+        let auto_theme = self.theme.clone();
+        let auto = crate::autoscroll::overlay(self, cx.entity(), &auto_theme);
         let outline = self.render_outline(cx);
         let weak = cx.weak_entity();
         let base_dir = self.base_dir.clone();
@@ -1044,6 +1048,7 @@ impl Render for Preview {
             .on_action(cx.listener(|p, _: &SelectAll, _, cx| p.select_all(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|p, ev: &MouseDownEvent, window, cx| p.mouse_down(ev, window, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|p, ev: &MouseDownEvent, window, cx| p.right_click(ev, window, cx)))
+            .on_mouse_down(MouseButton::Middle, cx.listener(|p, ev: &MouseDownEvent, _, cx| crate::autoscroll::middle_down(p, ev, cx)))
             .on_mouse_move(cx.listener(|p, ev: &MouseMoveEvent, _, cx| p.mouse_move(ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|p, _, _, _| p.dragging = false))
             .relative()
@@ -1070,6 +1075,16 @@ impl Render for Preview {
             })
             .children(outline)
             .children(menu)
+            .children(auto)
+    }
+}
+
+impl crate::autoscroll::AutoScrollHost for Preview {
+    fn autoscroll(&mut self) -> &mut Option<crate::autoscroll::AutoScroll> {
+        &mut self.auto
+    }
+    fn autoscroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.scroll_px(dy, cx);
     }
 }
 

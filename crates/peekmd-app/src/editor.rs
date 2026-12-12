@@ -223,6 +223,7 @@ pub struct Editor {
     last_click: Option<(Instant, usize)>,
     /// right-click menu, at this window position
     menu: Option<Point<Pixels>>,
+    auto: Option<crate::autoscroll::AutoScroll>,
 }
 
 impl EventEmitter<EditorEvent> for Editor {}
@@ -278,6 +279,7 @@ impl Editor {
             converting: false,
             last_click: None,
             menu: None,
+            auto: None,
         };
         e.schedule_highlight(cx, Duration::ZERO);
         e
@@ -309,6 +311,13 @@ impl Editor {
     }
 
     // ------------------------------------------------------------ highlighting
+
+    /// Highlight again from the start (the language changed).
+    pub fn rehighlight(&mut self, cx: &mut Context<Self>) {
+        self.hl_states = None;
+        self.schedule_highlight(cx, Duration::ZERO);
+        cx.notify();
+    }
 
     fn schedule_highlight(&mut self, cx: &mut Context<Self>, delay: Duration) {
         if self.lang.is_stateless() || self.lang == Lang::Plain {
@@ -1394,6 +1403,8 @@ impl EntityInputHandler for Editor {
 impl Render for Editor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let menu = self.render_menu(cx);
+        let auto_theme = self.theme.clone();
+        let auto = crate::autoscroll::overlay(self, cx.entity(), &auto_theme);
         let mut ctx = gpui::KeyContext::new_with_defaults();
         ctx.add("Editor");
         if self.is_read_only() {
@@ -1450,12 +1461,24 @@ impl Render for Editor {
             .on_action(cx.listener(|e, _: &ToggleFollow, _, cx| e.toggle_follow(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::right_click))
+            .on_mouse_down(MouseButton::Middle, cx.listener(|e, ev: &MouseDownEvent, _, cx| crate::autoscroll::middle_down(e, ev, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_up_out(MouseButton::Left, cx.listener(Self::on_mouse_up))
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .on_scroll_wheel(cx.listener(Self::on_scroll))
             .child(EditorElement { editor: cx.entity() })
             .children(menu)
+            .children(auto)
+    }
+}
+
+impl crate::autoscroll::AutoScrollHost for Editor {
+    fn autoscroll(&mut self) -> &mut Option<crate::autoscroll::AutoScroll> {
+        &mut self.auto
+    }
+    fn autoscroll_by(&mut self, dy: f32, cx: &mut Context<Self>) {
+        self.scroll_by(px(dy), cx);
+        self.show_scrollbar(cx);
     }
 }
 

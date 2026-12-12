@@ -14,11 +14,13 @@
 #[global_allocator]
 static GLOBAL: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
+mod autoscroll;
 mod bench;
 mod editor;
 mod icons;
 mod input;
 mod menu;
+mod naming;
 mod preview;
 mod session;
 mod scrollbar;

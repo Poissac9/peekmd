@@ -31,7 +31,8 @@ actions!(
         NewTab, OpenFile, Save, SaveAs, CloseTab, NextTab, PrevTab, Find, FindReplace, FindNext, FindPrev, GotoLine,
         ToggleWrap, ToggleLineNumbers, CycleView, ShowEditor, ShowSplit, ShowPreview, ToggleZen, ToggleSidebar,
         CommandPalette, ZoomIn, ZoomOut, ZoomReset, ReloadFromDisk, OpenSettings, ToggleTheme, NewWindow,
-        RevealInExplorer, Quit, ToggleSyncScroll, CloseOverlay, ToggleTailFollow, CopyPath, RegisterOpenWith, QuickSetup
+        RevealInExplorer, Quit, ToggleSyncScroll, CloseOverlay, ToggleTailFollow, CopyPath, RegisterOpenWith, QuickSetup,
+        RenameFile, OpenUrl
     ]
 );
 
@@ -54,6 +55,8 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f3", FindNext, c),
         KeyBinding::new("shift-f3", FindPrev, c),
         KeyBinding::new("ctrl-g", GotoLine, c),
+        KeyBinding::new("f2", RenameFile, c),
+        KeyBinding::new("ctrl-shift-o", OpenUrl, c),
         KeyBinding::new("alt-z", ToggleWrap, c),
         KeyBinding::new("ctrl-e", CycleView, c),
         KeyBinding::new("f11", ToggleZen, c),
@@ -80,6 +83,8 @@ fn palette_commands() -> Vec<(&'static str, &'static str, &'static str, Box<dyn 
         ("folder-open", "Open file…", "Ctrl+O", Box::new(OpenFile)),
         ("save", "Save", "Ctrl+S", Box::new(Save)),
         ("file-plus", "Save as…", "Ctrl+Shift+S", Box::new(SaveAs)),
+        ("pen", "Rename file…", "F2", Box::new(RenameFile)),
+        ("globe", "Open from URL or X post…", "Ctrl+Shift+O", Box::new(OpenUrl)),
         ("x", "Close tab", "Ctrl+W", Box::new(CloseTab)),
         ("search", "Find", "Ctrl+F", Box::new(Find)),
         ("replace", "Find and replace", "Ctrl+H", Box::new(FindReplace)),
@@ -142,6 +147,8 @@ enum Overlay {
     None,
     Palette,
     Goto,
+    Rename,
+    Url,
 }
 
 pub struct Workspace {
@@ -228,9 +235,7 @@ fn capture_window(window: &Window) -> WindowState {
     WindowState { maximized, x: f32::from(b.origin.x), y: f32::from(b.origin.y), w: f32::from(b.size.width), h: f32::from(b.size.height) }
 }
 
-fn file_title(p: &Option<PathBuf>) -> String {
-    p.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "Untitled".into())
-}
+use crate::naming::{doc_title, file_title};
 
 pub(crate) fn same_path(a: &Path, b: &Path) -> bool {
     a == b || a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy())
@@ -419,19 +424,8 @@ impl Workspace {
         let editor = cx.new(|cx| Editor::new(doc, cfg, theme.clone(), cx));
         let mut subs = vec![cx.subscribe_in(&editor, window, Self::on_editor_event)];
         let preview = if editor.read(cx).lang == Lang::Markdown {
-            let ui: SharedString = self.settings.ui_font_family.clone().into();
-            let code: SharedString = self.settings.font_family.clone().into();
-            let zen = self.zen;
-            let remote = self.settings.remote_images;
-            let p = cx.new(|cx| {
-                let mut p = Preview::new(theme, ui, code, cx);
-                p.remote_images = remote;
-                p.base_dir = base_dir;
-                p.font_scale = zoom;
-                p.zen = zen;
-                p
-            });
-            subs.push(cx.subscribe_in(&p, window, Self::on_preview_event));
+            let (p, sub) = self.make_preview(base_dir, zoom, window, cx);
+            subs.push(sub);
             Some(p)
         } else {
             None
@@ -467,6 +461,144 @@ impl Workspace {
         }
         cx.notify();
         ix
+    }
+
+    fn make_preview(&self, base_dir: Option<PathBuf>, zoom: f32, window: &mut Window, cx: &mut Context<Self>) -> (Entity<Preview>, Subscription) {
+        let theme = self.theme.clone();
+        let ui: SharedString = self.settings.ui_font_family.clone().into();
+        let code: SharedString = self.settings.font_family.clone().into();
+        let zen = self.zen;
+        let remote = self.settings.remote_images;
+        let p = cx.new(|cx| {
+            let mut p = Preview::new(theme, ui, code, cx);
+            p.remote_images = remote;
+            p.base_dir = base_dir;
+            p.font_scale = zoom;
+            p.zen = zen;
+            p
+        });
+        let sub = cx.subscribe_in(&p, window, Self::on_preview_event);
+        (p, sub)
+    }
+
+    /// A tab's file got a new path (Save as, Rename). Its language follows the new
+    /// extension; a file that becomes Markdown gets the viewer at once, one that stops being
+    /// Markdown goes back to the editor.
+    fn path_changed(&mut self, ix: usize, p: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(tab) = self.tabs.get(ix) else { return };
+        let editor = tab.editor.clone();
+        let was_md = editor.read(cx).lang == Lang::Markdown;
+        editor.update(cx, |e, cx| {
+            e.lang = Lang::from_path(&p);
+            e.doc.path = Some(p.clone());
+            e.rehighlight(cx);
+        });
+        let is_md = editor.read(cx).lang == Lang::Markdown;
+        let base_dir = p.parent().map(Path::to_path_buf);
+        if is_md && self.tabs[ix].preview.is_none() {
+            let zoom = self.tabs[ix].zoom;
+            let (pv, sub) = self.make_preview(base_dir.clone(), zoom, window, cx);
+            self.tabs[ix].preview = Some(pv);
+            self.tabs[ix]._subs.push(sub);
+        }
+        if let Some(pv) = &self.tabs[ix].preview {
+            pv.update(cx, |pv, _| pv.base_dir = base_dir);
+        }
+        if is_md && !was_md {
+            let v = if self.default_view == PreviewMode::Editor { PreviewMode::Preview } else { self.default_view };
+            self.tabs[ix].view = Some(v);
+            self.session.remember_view(p.clone(), v);
+            self.schedule_md(ix, Duration::ZERO, cx);
+        } else if !is_md && was_md {
+            self.tabs[ix].preview = None;
+            self.tabs[ix].view = Some(PreviewMode::Editor);
+        }
+        if ix == self.active {
+            self.apply_file_view(cx);
+        }
+        self.save_session(cx);
+        cx.notify();
+    }
+
+    /// Open a link as a new Markdown tab (Ctrl+Shift+O): an X post or Article, a GitHub file,
+    /// a raw .md/.txt file or a web page. Downloads run on a background thread with Windows'
+    /// own downloader; the tab shows the viewer and stays untitled until saved.
+    fn open_url(&mut self, input: String, window: &mut Window, cx: &mut Context<Self>) {
+        let plan = match peekmd_web::plan(&input) {
+            Ok(p) => p,
+            Err(e) => {
+                self.show_toast(e, cx);
+                return;
+            }
+        };
+        self.show_toast("Opening link…".into(), cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let res = cx.background_spawn(async move { fetch_link(plan) }).await;
+            this.update_in(cx, |this, window, cx| match res {
+                Ok(d) => this.open_web_doc(d, window, cx),
+                Err(e) => this.show_toast(e, cx),
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn open_web_doc(&mut self, d: peekmd_web::WebDoc, window: &mut Window, cx: &mut Context<Self>) {
+        let doc = Document::from_text(d.markdown, None, peekmd_core::encoding::TextEncoding::Utf8);
+        let ix = self.add_tab(doc, window, cx);
+        let editor = self.tabs[ix].editor.clone();
+        editor.update(cx, |e, cx| {
+            e.lang = Lang::Markdown;
+            e.rehighlight(cx);
+        });
+        if self.tabs[ix].preview.is_none() {
+            let zoom = self.tabs[ix].zoom;
+            let (pv, sub) = self.make_preview(None, zoom, window, cx);
+            pv.update(cx, |p, _| p.remote_images = true);
+            self.tabs[ix].preview = Some(pv);
+            self.tabs[ix]._subs.push(sub);
+        }
+        self.tabs[ix].view = Some(PreviewMode::Preview);
+        self.apply_file_view(cx);
+        self.schedule_md(ix, Duration::ZERO, cx);
+        self.show_toast(format!("Opened {} — Ctrl+S saves it as a file", crate::naming::clip(&d.title, 48)), cx);
+        cx.notify();
+    }
+
+    /// Rename the active tab's file on disk (F2). A bare name keeps the folder; a name
+    /// without an extension keeps the old one.
+    fn rename_active(&mut self, name: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(old) = self.active_path(cx) else { return };
+        let name = name.trim();
+        if name.is_empty() || name.contains(['/', '\\', ':', '*', '?', '"', '<', '>', '|']) {
+            self.show_toast("That isn't a valid file name".into(), cx);
+            return;
+        }
+        let mut new = old.with_file_name(name);
+        if new.extension().is_none() {
+            if let Some(ext) = old.extension() {
+                new.set_extension(ext);
+            }
+        }
+        if new == old {
+            return;
+        }
+        let case_only = new.to_string_lossy().to_lowercase() == old.to_string_lossy().to_lowercase();
+        if new.exists() && !case_only {
+            self.show_toast(format!("{} already exists", file_title(&Some(new))), cx);
+            return;
+        }
+        if let Err(e) = std::fs::rename(&old, &new) {
+            self.show_toast(format!("Can't rename: {e}"), cx);
+            return;
+        }
+        let ix = self.active;
+        self.watched.retain(|w| w != &old);
+        self.path_changed(ix, new.clone(), window, cx);
+        self.session.recent.retain(|r| r != &old);
+        self.session.push_recent(new.clone());
+        self.watch(new.clone());
+        self.show_toast(format!("Renamed to {}", file_title(&Some(new))), cx);
     }
 
     fn tab_ix_for_editor(&self, e: &Entity<Editor>) -> Option<usize> {
@@ -582,7 +714,7 @@ impl Workspace {
         }
         let dirty = self.tabs[ix].editor.read(cx).doc.is_dirty();
         if dirty {
-            let name = file_title(&self.tabs[ix].editor.read(cx).doc.path);
+            let name = doc_title(&self.tabs[ix].editor.read(cx).doc);
             let rx = window.prompt(
                 PromptLevel::Warning,
                 &format!("Save changes to {name}?"),
@@ -666,15 +798,21 @@ impl Workspace {
                     .and_then(|p| p.parent().map(Path::to_path_buf))
                     .or_else(|| std::env::var_os("USERPROFILE").map(|h| PathBuf::from(h).join("Documents")))
                     .unwrap_or_default();
-                let name = path.as_ref().map(|p| file_title(&Some(p.clone()))).unwrap_or_else(|| "Untitled.md".into());
+                let name = match &path {
+                    Some(p) => file_title(&Some(p.clone())),
+                    None => {
+                        let e = editor.read(cx);
+                        let ext = if e.lang == Lang::Markdown || e.lang == Lang::Plain { "md" } else { "txt" };
+                        crate::naming::suggested_file_name(&e.doc, ext)
+                    }
+                };
                 let rx = cx.prompt_for_new_path(&dir, Some(&name));
                 cx.spawn_in(window, async move |this, cx| {
                     if let Ok(Ok(Some(p))) = rx.await {
-                        this.update_in(cx, |this, _window, cx| {
-                            editor.update(cx, |e, _| {
-                                e.lang = Lang::from_path(&p);
-                                e.doc.path = Some(p.clone());
-                            });
+                        this.update_in(cx, |this, window, cx| {
+                            if let Some(ix) = this.tab_ix_for_editor(&editor) {
+                                this.path_changed(ix, p.clone(), window, cx);
+                            }
                             this.save_to(editor.clone(), p.clone(), cx);
                             this.session.push_recent(p.clone());
                             this.watch(p);
@@ -1118,7 +1256,7 @@ impl Workspace {
             return;
         }
         if e.doc.is_dirty() {
-            self.show_toast(format!("{} changed on disk. Press F5 to reload.", file_title(&e.doc.path)), cx);
+            self.show_toast(format!("{} changed on disk. Press F5 to reload.", doc_title(&e.doc)), cx);
             return;
         }
         self.reload_tab(ix, window, cx);
@@ -1481,11 +1619,32 @@ impl Workspace {
                 let n = self.active_editor().map(|e| e.read(cx).doc.line_count()).unwrap_or(1);
                 format!("Go to line (1 – {n}), or line:column")
             }
+            Overlay::Rename => "New file name".to_string(),
+            Overlay::Url => "Paste a link: a web page, a .md file, a GitHub file or an X post".to_string(),
             Overlay::None => String::new(),
+        };
+        // rename starts from the current name with the part before the extension selected
+        let (text, sel) = match o {
+            Overlay::Rename => {
+                let name = self.active_path(cx).and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+                let stem = name.rfind('.').filter(|&i| i > 0).unwrap_or(name.len());
+                (name, 0..stem)
+            }
+            Overlay::Url => {
+                // a link on the clipboard is offered right away
+                let clip = cx.read_from_clipboard().and_then(|c| c.text()).unwrap_or_default();
+                let clip = clip.trim();
+                if clip.starts_with("http://") || clip.starts_with("https://") || clip.starts_with("x.com/") {
+                    (clip.to_string(), 0..clip.len())
+                } else {
+                    (String::new(), 0..0)
+                }
+            }
+            _ => (String::new(), 0..0),
         };
         self.overlay_input.update(cx, |i, cx| {
             i.placeholder = placeholder.into();
-            i.set_text("", cx);
+            i.set_text_selecting(&text, sel, cx);
         });
         let f = self.overlay_input.read(cx).focus_handle.clone();
         window.focus(&f);
@@ -1517,6 +1676,18 @@ impl Workspace {
                 let m = self.palette_matches(cx);
                 if let Some((_, _, _, a)) = m.into_iter().nth(self.palette_sel) {
                     self.run_palette(a, window, cx);
+                }
+            }
+            (Overlay::Rename, InputEvent::Submit { .. }) => {
+                let name = self.overlay_input.read(cx).text().trim().to_string();
+                self.close_overlays(window, cx);
+                self.rename_active(&name, window, cx);
+            }
+            (Overlay::Url, InputEvent::Submit { .. }) => {
+                let url = self.overlay_input.read(cx).text().trim().to_string();
+                self.close_overlays(window, cx);
+                if !url.is_empty() {
+                    self.open_url(url, window, cx);
                 }
             }
             (Overlay::Goto, InputEvent::Submit { .. }) => {
@@ -1645,7 +1816,7 @@ impl Workspace {
             let e = tab.editor.read(cx);
             let active = ix == self.active;
             let dirty = e.doc.is_dirty();
-            let name = file_title(&e.doc.path);
+            let name = doc_title(&e.doc);
             let ico = if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
             tabs = tabs.child(
                 div()
@@ -1872,6 +2043,10 @@ impl Workspace {
         let entries = vec![
             crate::menu::item("plus", "New tab", "Ctrl+N", true, act(|this, _, window, cx| this.new_tab(window, cx))),
             crate::menu::item("x", "Close tab", "Ctrl+W", true, act(|this, ix, window, cx| this.close_tab(ix, window, cx))),
+            crate::menu::item("pen", "Rename…", "F2", true, act(|this, ix, window, cx| {
+                this.activate(ix, window, cx);
+                window.dispatch_action(Box::new(RenameFile), cx);
+            })),
             crate::menu::Entry::Separator,
             crate::menu::item("tabs-x", "Close other tabs", "", n > 1, act(|this, ix, window, cx| this.close_other_tabs(ix, window, cx))),
             crate::menu::item("tabs-right", "Close tabs to the right", "", ix + 1 < n, act(|this, ix, window, cx| this.close_tabs_right(ix, window, cx))),
@@ -1963,7 +2138,7 @@ impl Workspace {
         for (ix, tab) in self.tabs.iter().enumerate() {
             let e = tab.editor.read(cx);
             let ico = if e.doc.is_dirty() { "pen" } else if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
-            let label = file_title(&e.doc.path);
+            let label = doc_title(&e.doc);
             col = col.child(
                 self.sidebar_row(("open", ix), ico, t.folder, label, ix == self.active, 0.)
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
@@ -2397,7 +2572,16 @@ impl Workspace {
                     .flex_row()
                     .items_center()
                     .gap(px(8.))
-                    .child(icon(if self.overlay == Overlay::Goto { "jump" } else { "command" }, t.icon, 15.))
+                    .child(icon(
+                        match self.overlay {
+                            Overlay::Goto => "jump",
+                            Overlay::Rename => "pen",
+                            Overlay::Url => "globe",
+                            _ => "command",
+                        },
+                        t.icon,
+                        15.,
+                    ))
                     .child(div().flex_1().child(self.overlay_input.clone()))
                     .child(
                         div()
@@ -2486,7 +2670,7 @@ impl Render for Workspace {
         let zen = self.zen;
         if let Some(e) = self.active_editor() {
             let d = &e.read(cx).doc;
-            let title = format!("{}{} — PeekMD", file_title(&d.path), if d.is_dirty() { " (unsaved)" } else { "" });
+            let title = format!("{}{} — PeekMD", doc_title(d), if d.is_dirty() { " (unsaved)" } else { "" });
             if title != self.last_title {
                 window.set_window_title(&title);
                 self.last_title = title;
@@ -2586,6 +2770,15 @@ impl Render for Workspace {
                 }
             }))
             .on_action(cx.listener(|this, _: &GotoLine, window, cx| this.open_overlay(Overlay::Goto, window, cx)))
+            .on_action(cx.listener(|this, _: &RenameFile, window, cx| {
+                if this.active_path(cx).is_some() {
+                    this.open_overlay(Overlay::Rename, window, cx)
+                } else {
+                    // never saved: naming it means saving it
+                    this.save_active(true, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenUrl, window, cx| this.open_overlay(Overlay::Url, window, cx)))
             .on_action(cx.listener(|this, _: &CommandPalette, window, cx| this.open_overlay(Overlay::Palette, window, cx)))
             .on_action(cx.listener(|this, _: &ToggleWrap, _, cx| this.toggle_wrap(cx)))
             .on_action(cx.listener(|this, _: &ToggleLineNumbers, _, cx| {
@@ -3166,5 +3359,46 @@ fn window_hwnd(window: &Window) -> Option<isize> {
     match HasWindowHandle::window_handle(window).ok()?.as_raw() {
         RawWindowHandle::Win32(h) => Some(h.hwnd.get()),
         _ => None,
+    }
+}
+
+/// Download `url` to a temporary file and return its bytes.
+fn download_bytes(url: &str) -> Result<Vec<u8>, String> {
+    static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let tmp = std::env::temp_dir().join(format!("peekmd-link-{}-{n}.tmp", std::process::id()));
+    peekmd_win::net::download(url, &tmp).map_err(|e| format!("Couldn't download the link: {}", e.trim()))?;
+    let bytes = std::fs::read(&tmp).map_err(|e| e.to_string());
+    let _ = std::fs::remove_file(&tmp);
+    bytes
+}
+
+/// Blocking: fetch what a link points to and convert it (runs on the background pool).
+fn fetch_link(plan: peekmd_web::Plan) -> Result<peekmd_web::WebDoc, String> {
+    use peekmd_web::Plan;
+    match plan {
+        Plan::X { api, .. } => {
+            let json = peekmd_web::decode(&download_bytes(&api)?);
+            let mut fetch = |id: &str| download_bytes(&format!("https://api.fxtwitter.com/i/status/{id}")).ok().map(|b| peekmd_web::decode(&b));
+            peekmd_web::x_to_markdown(&json, &mut fetch)
+        }
+        Plan::Raw { url } => {
+            let body = peekmd_web::decode(&download_bytes(&url)?);
+            Ok(peekmd_web::body_to_markdown(&body, &url, true))
+        }
+        Plan::Page { mut url } => {
+            for _ in 0..3 {
+                let body = peekmd_web::decode(&download_bytes(&url)?);
+                match peekmd_web::meta_refresh(&body, &url) {
+                    Some(next) if next != url => url = next,
+                    _ => {
+                        let mut d = peekmd_web::body_to_markdown(&body, &url, false);
+                        d.markdown = format!("{}\n---\n\n<sub>Saved from <{}></sub>\n", d.markdown.trim_end(), url);
+                        return Ok(d);
+                    }
+                }
+            }
+            Err("The page kept redirecting".into())
+        }
     }
 }

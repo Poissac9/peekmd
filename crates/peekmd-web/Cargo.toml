@@ -1,0 +1,13 @@
+[package]
+name = "peekmd-web"
+description = "Turn a link (X post or Article, GitHub file, web page) into Markdown for PeekMD."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+htmd = "0.7"
+dom_smoothie = "0.20"

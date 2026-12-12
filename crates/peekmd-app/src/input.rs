@@ -91,6 +91,14 @@ impl LineInput {
         cx.notify();
     }
 
+    /// Put the text in and select `sel` (byte range), e.g. a file name without its extension.
+    pub fn set_text_selecting(&mut self, t: &str, sel: Range<usize>, cx: &mut Context<Self>) {
+        self.content = SharedString::from(t.to_string());
+        self.selected_range = sel.start.min(t.len())..sel.end.min(t.len());
+        self.selection_reversed = false;
+        cx.notify();
+    }
+
     fn changed(&mut self, cx: &mut Context<Self>) {
         cx.emit(InputEvent::Changed);
         cx.notify();

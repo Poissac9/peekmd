@@ -5,7 +5,7 @@
 use gpui::{App, Menu, MenuItem, OsAction, SystemMenuType};
 use std::path::PathBuf;
 
-use crate::editor::{Copy, Cut, Paste, Redo, SelectAll, Undo};
+use crate::editor::{Copy, Cut, Paste, PastePlain, Redo, SelectAll, Undo};
 use crate::workspace::*;
 
 /// `file:///Users/me/notes.md` → `/Users/me/notes.md`; other schemes are ignored.
@@ -77,6 +77,7 @@ pub fn set_menus(cx: &mut App) {
                 MenuItem::os_action("Cut", Cut, OsAction::Cut),
                 MenuItem::os_action("Copy", Copy, OsAction::Copy),
                 MenuItem::os_action("Paste", Paste, OsAction::Paste),
+                MenuItem::action("Paste and Match Style", PastePlain),
                 MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
                 MenuItem::separator(),
                 MenuItem::action("Find", Find),

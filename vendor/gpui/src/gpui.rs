@@ -34,6 +34,7 @@ mod interactive;
 mod key_dispatch;
 mod keymap;
 mod path_builder;
+pub mod peekmd_clipboard;
 mod platform;
 pub mod prelude;
 mod scene;

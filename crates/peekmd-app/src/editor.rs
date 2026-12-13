@@ -35,7 +35,7 @@ actions!(
         MoveLeft, MoveRight, MoveUp, MoveDown, SelectLeft, SelectRight, SelectUp, SelectDown, WordLeft, WordRight,
         SelectWordLeft, SelectWordRight, LineStart, LineEnd, SelectLineStart, SelectLineEnd, DocStart, DocEnd,
         SelectDocStart, SelectDocEnd, PageUp, PageDown, SelectPageUp, SelectPageDown, Backspace, Delete,
-        DeleteWordLeft, DeleteWordRight, Newline, Indent, Outdent, SelectAll, SelectLine, Copy, Cut, Paste, Undo,
+        DeleteWordLeft, DeleteWordRight, Newline, Indent, Outdent, SelectAll, SelectLine, Copy, Cut, Paste, PastePlain, Undo,
         Redo, DuplicateLine, MoveLineUp, MoveLineDown, DeleteLine, ToggleFollow
     ]
 );
@@ -87,6 +87,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("shift-delete", Cut, c),
         KeyBinding::new(&crate::keys::k("ctrl-v"), Paste, c),
         KeyBinding::new("shift-insert", Paste, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-v"), PastePlain, c),
+        #[cfg(target_os = "macos")]
+        KeyBinding::new("cmd-alt-shift-v", PastePlain, c),
         KeyBinding::new(&crate::keys::k("ctrl-z"), Undo, c),
         KeyBinding::new(&crate::keys::k("ctrl-y"), Redo, c),
         KeyBinding::new(&crate::keys::k("ctrl-shift-z"), Redo, c),
@@ -1021,7 +1024,7 @@ impl Editor {
             self.delete_range(r, cx);
         }
     }
-    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
+    fn paste(&mut self, _: &Paste, w: &mut Window, cx: &mut Context<Self>) {
         // a link pasted over selected words in Markdown makes them a link
         if self.lang == Lang::Markdown && !self.sel.is_empty() && self.sel_single_line() {
             if let Some(url) = self.clipboard_url(cx) {
@@ -1032,10 +1035,74 @@ impl Editor {
                 }
             }
         }
+        if self.lang == Lang::Markdown && self.doc.is_editable() && self.paste_rich(cx) {
+            return;
+        }
+        self.paste_plain(&PastePlain, w, cx);
+    }
+
+    /// Ctrl+Shift+V: the clipboard's plain text, whatever else is on it.
+    fn paste_plain(&mut self, _: &PastePlain, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(t) = cx.read_from_clipboard().and_then(|i| i.text()) {
             let t = normalize_to(&t, self.doc.line_ending).into_owned();
             self.insert(&t, EditKind::Other, cx);
         }
+    }
+
+    /// Paste into Markdown: formatted text as Markdown, an image as a file in `assets` and a
+    /// link to it. False when plain text is the best there is.
+    fn paste_rich(&mut self, cx: &mut Context<Self>) -> bool {
+        match crate::paste::read(self.doc.path.as_deref()) {
+            crate::paste::Rich::Plain => false,
+            crate::paste::Rich::Markdown(md) => {
+                let md = self.fit_blocks(&md);
+                let md = normalize_to(&md, self.doc.line_ending).into_owned();
+                self.insert(&md, EditKind::Other, cx);
+                true
+            }
+            crate::paste::Rich::Image(job) => {
+                self.status = Some("Saving the pasted image…".into());
+                cx.notify();
+                cx.spawn(async move |this, cx| {
+                    let res = cx.background_spawn(async move { job.run() }).await;
+                    this.update(cx, |e, cx| match res {
+                        Ok(md) => {
+                            e.insert(&md, EditKind::Other, cx);
+                            e.status = None;
+                            cx.notify();
+                        }
+                        Err(err) => {
+                            e.status = Some(err.into());
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+                true
+            }
+        }
+    }
+
+    /// Pasted blocks (a list, a table, several paragraphs) start on a line of their own and
+    /// leave a blank line before the text that follows.
+    fn fit_blocks(&self, md: &str) -> String {
+        if !md.contains('\n') {
+            return md.to_string();
+        }
+        let r = self.sel.range();
+        let (ls, le) = (self.doc.line_start(self.doc.byte_to_line(r.start)), self.doc.line_end(self.doc.byte_to_line(r.end)));
+        let before = self.doc.slice_to_string(ls..r.start);
+        let after = self.doc.slice_to_string(r.end..le);
+        let mut out = String::new();
+        if !before.trim().is_empty() {
+            out.push_str("\n\n");
+        }
+        out.push_str(md);
+        if !after.trim().is_empty() {
+            out.push_str("\n\n");
+        }
+        out
     }
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(s) = self.doc.undo() {
@@ -1599,6 +1666,7 @@ impl Render for Editor {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::paste))
+            .on_action(cx.listener(Self::paste_plain))
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::duplicate_line))
@@ -1656,7 +1724,8 @@ impl Editor {
         let w = cx.weak_entity();
         let editable = !self.is_read_only();
         let has_sel = !self.sel.is_empty();
-        let can_paste = editable && cx.read_from_clipboard().and_then(|i| i.text()).is_some_and(|t| !t.is_empty());
+        let md_file = self.lang == Lang::Markdown;
+        let can_paste = editable && (cx.read_from_clipboard().is_some() || md_file && gpui::peekmd_clipboard::has_image_or_files());
         let can_undo = editable && self.doc.undo.can_undo();
         let can_redo = editable && self.doc.undo.can_redo();
         let on = |f: fn(&mut Editor, &mut Window, &mut Context<Editor>)| {
@@ -1698,6 +1767,9 @@ impl Editor {
             menu::item("redo", "Redo", "Ctrl+Y", can_redo, on(|e, w, cx| e.redo(&Redo, w, cx))),
         ];
         if md {
+            let has_text = editable && cx.read_from_clipboard().and_then(|i| i.text()).is_some();
+            let at = entries.iter().position(|e| matches!(e, menu::Entry::Item { label, .. } if label.as_ref() == "Paste")).map_or(entries.len(), |i| i + 1);
+            entries.insert(at, menu::item("paste", "Paste as text", "Ctrl+Shift+V", has_text, on(|e, w, cx| e.paste_plain(&PastePlain, w, cx))));
             // Markdown formatting, two rows of icons under the edit commands
             entries.insert(1, menu::Entry::Separator);
             entries.insert(2, fmt_row(&["FmtBold", "FmtItalic", "FmtStrike", "FmtCode", "FmtLink"]));

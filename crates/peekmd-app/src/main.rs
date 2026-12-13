@@ -19,11 +19,13 @@ mod bench;
 mod editor;
 mod icons;
 mod input;
+mod html_md;
 mod keys;
 #[cfg(target_os = "macos")]
 mod macos;
 mod menu;
 mod naming;
+mod paste;
 mod update;
 mod preview;
 mod session;

@@ -1,6 +1,6 @@
 # PeekMD tour
 
-Open this file in PeekMD and press **Ctrl+E** to see the source next to it. Everything below is plain Markdown that PeekMD draws itself, with no browser engine inside.
+Open this file in PeekMD and press **Ctrl+E** (**⌘E** on a Mac) to see the source next to it. Everything below is plain Markdown that PeekMD draws itself, with no browser engine inside.
 
 ## Text
 
@@ -19,7 +19,7 @@ Paragraphs wrap to the window. **Bold**, *italic*, ~~strikethrough~~ and `inline
 3. Close it. Next time it opens where you left it.
 
 - [x] Middle-click autoscroll
-- [x] Open from URL or X post (Ctrl+Shift+O)
+- [x] Open from URL or X post (Ctrl+Shift+O, ⇧⌘O on a Mac)
 - [ ] Spell check
 
 Click a task box in the viewer to tick it in the file.

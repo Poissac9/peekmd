@@ -101,8 +101,11 @@ mod imp {
         pub peak_working_set: u64,
         pub private_bytes: u64,
     }
+    /// Outside Windows: milliseconds since the first call, which PeekMD makes at the top of
+    /// `main` (so the dynamic loader's time before `main` isn't counted).
     pub fn ms_since_process_start() -> f64 {
-        0.0
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START.get_or_init(std::time::Instant::now).elapsed().as_secs_f64() * 1000.0
     }
     pub fn memory() -> Mem {
         Mem::default()

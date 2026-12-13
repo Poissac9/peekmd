@@ -41,8 +41,16 @@ d = ImageDraw.Draw(c)
 icon = Image.open(ICON).convert("RGBA").resize((112, 112), Image.LANCZOS)
 c.alpha_composite(icon, (120, 104))
 d.text((256, 100), "PeekMD", font=font("seguibl.ttf", 92), fill=(242, 242, 242))
-d.text((122, 248), "Markdown and text for Windows. Native, no browser engine.", font=font("segoeui.ttf", 40), fill=(200, 200, 204))
+d.text((122, 248), "Markdown and text for Windows and macOS. No browser engine.", font=font("segoeui.ttf", 40), fill=(200, 200, 204))
 d.text((122, 302), "A 1 GiB log is on screen as fast as a 1 KiB note.", font=font("segoeui.ttf", 40), fill=ACC)
+# platform chips, top right
+cx_ = W - 120
+for label in ["macOS", "Windows"]:
+    f = font("segoeuib.ttf", 30)
+    w = d.textlength(label, font=f) + 48
+    d.rounded_rectangle((cx_ - w, 132, cx_, 184), 26, fill=(34, 34, 38), outline=(70, 70, 76), width=2)
+    d.text((cx_ - w / 2, 158), label, font=f, fill=(235, 235, 238), anchor="mm")
+    cx_ -= w + 16
 shot = window_shot("split", 1560)
 shadowed(c, shot, (180, 410))
 c.convert("RGB").save(f"{OUT}/cover.png", optimize=True)

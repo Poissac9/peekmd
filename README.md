@@ -1,33 +1,37 @@
 <p align="center">
-  <img src="docs/readme/cover.png" alt="PeekMD: a Markdown and text editor for Windows, split view with the formatting toolbar open" width="100%">
+  <img src="docs/readme/cover.png" alt="PeekMD: a Markdown and text editor for Windows and macOS, split view with the formatting toolbar open" width="100%">
 </p>
 
 <p align="center">
-  A Markdown and text editor for Windows, written in Rust and drawn on the GPU.<br>
-  It opens a 1 GiB log as quickly as a one-line note, and the whole app is one 11 MiB exe.
+  A Markdown and text editor for Windows and now macOS, written in Rust and drawn on the GPU.<br>
+  It opens a 1 GiB log as quickly as a one-line note, and the whole app is one 11 MiB file.
 </p>
 
 <div align="center">
 
 | 218 ms | 1 GiB | 11.2 MiB | 0 |
 |:---:|:---:|:---:|:---:|
-| launch to file on screen (median) | logs open memory-mapped | one portable exe | telemetry calls |
+| launch to file on screen (median, Windows) | logs open memory-mapped | one portable exe | telemetry calls |
 
 [![Release](https://img.shields.io/github/v/release/Poissac9/peekmd?labelColor=232326&color=ff6a1a)](https://github.com/Poissac9/peekmd/releases/latest)
 [![Downloads](https://img.shields.io/github/downloads/Poissac9/peekmd/total?labelColor=232326&color=ff6a1a)](https://github.com/Poissac9/peekmd/releases)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%20%7C%2011-ff6a1a?labelColor=232326)](#install)
+[![Windows 10 and 11, x64](https://img.shields.io/badge/Windows_10_%7C_11-x64-3d3d44?labelColor=232326)](#install)
+[![macOS 11 and later, Apple silicon and Intel, beta](https://img.shields.io/badge/macOS_11+-Apple_silicon_and_Intel_(beta)-3d3d44?labelColor=232326)](#install)
 [![License](https://img.shields.io/badge/license-MIT-ff6a1a?labelColor=232326)](LICENSE)
 
-[![Download peekmd.exe](https://img.shields.io/badge/Download-peekmd.exe-ff6a1a?style=for-the-badge&logo=windows&logoColor=white&labelColor=232326)](https://github.com/Poissac9/peekmd/releases/latest/download/peekmd.exe)
+[![Download for Windows](https://img.shields.io/badge/Download_for_Windows-FF6A1A?style=for-the-badge&logo=windows11&logoColor=white)](https://github.com/Poissac9/peekmd/releases/latest/download/peekmd.exe)
+[![Download for macOS (beta)](https://img.shields.io/badge/Download_for_macOS_(beta)-232326?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/Poissac9/peekmd/releases/latest/download/PeekMD.dmg)
 
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-berlyoge-ffdd00?style=flat-square&logo=buymeacoffee&logoColor=black&labelColor=232326)](https://buymeacoffee.com/berlyoge)
 
 </div>
 
 > [!NOTE]
-> The exe isn't code-signed yet, so Windows SmartScreen shows "Windows protected your PC" the
-> first time. Click **More info**, then **Run anyway**. Every release is built by
-> [GitHub Actions](.github/workflows/release.yml) from the tagged source.
+> PeekMD isn't code-signed yet. On Windows, SmartScreen shows "Windows protected your PC" the
+> first time: click **More info**, then **Run anyway**. On macOS, the first open is blocked:
+> open **System Settings → Privacy & Security** and click **Open Anyway** next to PeekMD.
+> Every release is built by [GitHub Actions](.github/workflows/release.yml) from the tagged
+> source.
 
 |  |  |  |
 |---|---|---|
@@ -128,6 +132,8 @@ follows a growing log like `tail -f`. Go to line works anywhere in the file.
 
 ## Install
 
+### Windows
+
 Download [`peekmd.exe`](https://github.com/Poissac9/peekmd/releases/latest/download/peekmd.exe)
 and run it from anywhere; it needs no installer and no admin rights. Settings go to
 `%APPDATA%\PeekMD`, the session and caches to `%LOCALAPPDATA%\PeekMD`.
@@ -138,6 +144,19 @@ On first run a Quick setup card offers to make PeekMD the app for `.md` and `.tx
 (the wand at the bottom left).
 
 Windows 10 or 11, x64.
+
+### macOS (beta)
+
+Download [`PeekMD.dmg`](https://github.com/Poissac9/peekmd/releases/latest/download/PeekMD.dmg),
+open it and drag PeekMD to Applications. One app runs natively on Apple silicon and Intel Macs
+with macOS 11 or later. Settings, session and caches live in
+`~/Library/Application Support/PeekMD`. To open Markdown files with a double-click, select a
+`.md` file in Finder, choose **Get Info → Open with → PeekMD → Change All**.
+
+Every shortcut in this README uses Cmd where it says Ctrl, Option for word jumps, and Cmd+Arrow
+for line and document ends. Find and replace is Cmd+Option+F. The Mac version is new: the
+Explorer and start-with-Windows switches have no Mac counterpart yet, and start-up speed
+hasn't been measured on a Mac.
 
 ## Keys
 
@@ -204,8 +223,8 @@ PeekMD sends no telemetry and has no account. It goes online in three cases, and
 
 ## Build
 
-Rust stable with the MSVC toolchain, and Visual Studio 2022 Build Tools with the Windows SDK
-(GPUI compiles its shaders with the SDK's `fxc.exe`).
+On Windows: Rust stable with the MSVC toolchain, and Visual Studio 2022 Build Tools with the
+Windows SDK (GPUI compiles its shaders with the SDK's `fxc.exe`).
 
 ```powershell
 cargo build --release -p peekmd-app          # target\release\peekmd.exe
@@ -215,6 +234,10 @@ cargo test --workspace --exclude gpui
 
 If the linker complains about long paths, set `$env:CARGO_TARGET_DIR = "C:\t"` first.
 
+On macOS: Rust stable and Xcode (GPUI compiles its Metal shaders with `xcrun metal`).
+`packaging/macos/bundle.sh` builds a universal `PeekMD.app` and packs it into
+`dist/PeekMD.dmg`. The same script runs on GitHub Actions and in [`codemagic.yaml`](codemagic.yaml).
+
 ## Under the hood
 
 ```
@@ -222,13 +245,14 @@ crates/peekmd-core   document model, memory mapping, encodings, search, undo, hi
                      Markdown formatting commands (no UI)
 crates/peekmd-md     Markdown to blocks, outline, block diff (no UI)
 crates/peekmd-web    links to Markdown: X posts and Articles, web pages, GitHub; release check
-crates/peekmd-win    single instance over a named pipe, Explorer registration, downloads
-crates/peekmd-app    the GPUI application
+crates/peekmd-win    Windows integration (named pipe, Explorer, downloads); stand-ins elsewhere
+crates/peekmd-app    the GPUI application; macos.rs has the Mac menu bar and Finder opens
+packaging/macos      Info.plist and the app bundle script
 vendor/gpui          Zed's GPUI 0.2.2 with start-up patches (vendor/gpui/PEEKMD_PATCHES.md)
 ```
 
 The UI runs on [GPUI](https://www.gpui.rs/), the framework behind the Zed editor, with
-DirectX 11 and DirectComposition on Windows. Markdown is parsed by
+DirectX 11 and DirectComposition on Windows and Metal on macOS. Markdown is parsed by
 [pulldown-cmark](https://github.com/pulldown-cmark/pulldown-cmark), text is held in a
 [ropey](https://github.com/cessen/ropey) rope, and large files are read through `memmap2`.
 Why each piece was picked, and what was tried and dropped, is in [STACK.md](STACK.md).
@@ -236,12 +260,12 @@ Why each piece was picked, and what was tried and dropped, is in [STACK.md](STAC
 ## Status
 
 PeekMD is young. It's used daily on Windows 11 by its author, but it has had little testing
-on other machines yet. Bugs and ideas go in
+on other machines yet, and the macOS version is a beta. Bugs and ideas go in
 [Issues](https://github.com/Poissac9/peekmd/issues); see [CONTRIBUTING.md](CONTRIBUTING.md)
 for pull requests.
 
-Not there yet: spell check, a WYSIWYG mode that edits the rendered page directly, macOS and
-Linux builds.
+Not there yet: spell check, a WYSIWYG mode that edits the rendered page directly, a Linux
+build, and signed and notarized Mac releases.
 
 ## Support
 

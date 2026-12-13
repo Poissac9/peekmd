@@ -31,5 +31,9 @@ image.workspace = true
 raw-window-handle.workspace = true
 mimalloc = { workspace = true, optional = true }
 
+# notify has no file-watching backend without one of its macOS features
+[target.'cfg(target_os = "macos")'.dependencies]
+notify = { workspace = true, features = ["macos_fsevent"] }
+
 [build-dependencies]
 embed-resource = "3"

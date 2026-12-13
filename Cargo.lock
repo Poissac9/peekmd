@@ -3426,14 +3426,14 @@ dependencies = [
 
 [[package]]
 name = "peekbench"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows",
 ]
 
 [[package]]
 name = "peekmd-app"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "embed-resource",
  "futures",
@@ -3454,7 +3454,7 @@ dependencies = [
 
 [[package]]
 name = "peekmd-core"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "chardetng",
  "encoding_rs",
@@ -3469,7 +3469,7 @@ dependencies = [
 
 [[package]]
 name = "peekmd-md"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "memchr",
  "pulldown-cmark",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "peekmd-web"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "dom_smoothie",
  "htmd",
@@ -3486,7 +3486,7 @@ dependencies = [
 
 [[package]]
 name = "peekmd-win"
-version = "0.2.0"
+version = "0.2.1"
 dependencies = [
  "windows",
  "windows-registry 0.5.3",

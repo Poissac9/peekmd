@@ -387,6 +387,25 @@ fn open_window_with(
         bench::note("workspace_built_ms_since_main", bench::since_main());
         let weak = ws.downgrade();
         window.on_window_should_close(cx, move |window, cx| weak.update(cx, |ws, cx| ws.prepare_close(window, cx)).unwrap_or(true));
+        // PEEKMD_DIAG=1: print the window's scale and size a few times (platform bring-up)
+        if std::env::var_os("PEEKMD_DIAG").is_some() {
+            let handle = window.window_handle();
+            cx.spawn(async move |cx| {
+                for (secs, wait) in [(1u64, 1u64), (5, 4), (12, 7)] {
+                    cx.background_executor().timer(std::time::Duration::from_secs(wait)).await;
+                    let _ = handle.update(cx, |_, window, _| {
+                        println!(
+                            "diag t={secs}s scale={} viewport={:?} bounds={:?} maximized={}",
+                            window.scale_factor(),
+                            window.viewport_size(),
+                            window.bounds(),
+                            window.is_maximized()
+                        );
+                    });
+                }
+            })
+            .detach();
+        }
         let ws2 = ws.clone();
         window.on_next_frame(move |window, cx| {
             if bench::first_paint() {

@@ -50,20 +50,29 @@ jobs:
         run: bash packaging/macos/bundle.sh
 
       # Start the app on the runner's desktop with the tour file, check it is still running
-      # after a few seconds, and keep a screenshot of the window.
+      # after a few seconds, and keep screenshots: once on a fresh profile, once restoring a
+      # session in split view.
       - name: Launch and screenshot
         env:
           PEEKMD_NO_UPDATE: "1"
+          PEEKMD_DIAG: "1"
         run: |
           mkdir -p shots
-          # the runner has no PeekMD profile: start in split view without the setup card
-          d="$HOME/Library/Application Support/PeekMD"; mkdir -p "$d"
+          system_profiler SPDisplaysDataType | grep -E "Resolution|Retina|UI Looks" | tee shots/display.txt || true
+          run() {
+            ./dist/PeekMD.app/Contents/MacOS/peekmd --new-instance docs/examples/tour.md > "shots/$1.txt" 2>&1 &
+            pid=$!
+            sleep 3; screencapture -x "shots/$1-3s.png" || true
+            sleep 12; screencapture -x "shots/$1-15s.png" || true
+            cat "shots/$1.txt"
+            if kill -0 $pid 2>/dev/null; then echo "PeekMD is running ($1)"; kill $pid; sleep 2; else echo "PeekMD exited ($1)"; exit 1; fi
+          }
+          d="$HOME/Library/Application Support/PeekMD"
+          rm -rf "$d"
+          run fresh
+          rm -rf "$d"; mkdir -p "$d"
           echo '{"ui":{"setup_closed":true,"view":"split","view_chosen":true,"tools":true}}' > "$d/session.json"
-          ./dist/PeekMD.app/Contents/MacOS/peekmd --new-instance docs/examples/tour.md > shots/stdout.txt 2>&1 &
-          pid=$!
-          sleep 15
-          screencapture -x shots/macos-viewer.png || true
-          if kill -0 $pid 2>/dev/null; then echo "PeekMD is running"; kill $pid; else echo "PeekMD exited"; cat shots/stdout.txt; exit 1; fi
+          run split
 
       - uses: actions/upload-artifact@v4
         if: always()

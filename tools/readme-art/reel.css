@@ -1,0 +1,56 @@
+/* PeekMD README posters. Rendered by render.py with headless Chrome. */
+:root {
+  --stage: #0d0c0b; --ink: #f4efe9; --mute: #9b948c; --dim: #5d5852;
+  --line: rgba(244, 239, 233, .09); --orange: #ff6a1a; --amber: #ffb36b;
+  --display: "Segoe UI Variable Display", "Segoe UI", sans-serif;
+  --text: "Segoe UI Variable Text", "Segoe UI", sans-serif;
+  --num: "Bahnschrift", "Segoe UI", sans-serif;
+  --mono: "Cascadia Code", "Cascadia Mono", Consolas, monospace;
+  --serif: "Sitka Banner", "Sitka Display", Georgia, serif;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+html, body { width: var(--w); height: var(--h); overflow: hidden; }
+body {
+  background: var(--stage); color: var(--ink); font-family: var(--text);
+  -webkit-font-smoothing: antialiased; position: relative;
+}
+/* film grain + faint grid */
+body::before {
+  content: ""; position: absolute; inset: 0; z-index: 50; pointer-events: none; opacity: .07;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='240' height='240'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 1 0 0 0 0 1 0 0 0 0 1 0 0 0 .9 0'/%3E%3C/filter%3E%3Crect width='240' height='240' filter='url(%23n)'/%3E%3C/svg%3E");
+  mix-blend-mode: overlay;
+}
+.grid { position: absolute; inset: 0; z-index: 0;
+  background-image: linear-gradient(var(--line) 1px, transparent 1px), linear-gradient(90deg, var(--line) 1px, transparent 1px);
+  background-size: 80px 80px; mask-image: radial-gradient(ellipse at var(--gx, 70%) var(--gy, 40%), #000 10%, transparent 70%); opacity: .55; }
+.glow { position: absolute; z-index: 0; border-radius: 50%; filter: blur(90px); pointer-events: none; }
+
+/* slate: the reel label in the corners */
+.slate { position: absolute; z-index: 40; font: 500 13px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--mute); display: flex; gap: 14px; align-items: center; }
+.slate b { color: var(--ink); font-weight: 600; }
+.slate .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 12px var(--orange); }
+.slate.tl { top: 40px; left: 56px; } .slate.tr { top: 40px; right: 56px; }
+.slate.bl { bottom: 36px; left: 56px; } .slate.br { bottom: 36px; right: 56px; }
+.crop { position: absolute; z-index: 40; width: 18px; height: 18px; border-color: rgba(244,239,233,.35); border-style: solid; border-width: 0; }
+.crop.a { top: 18px; left: 18px; border-top-width: 1px; border-left-width: 1px; }
+.crop.b { top: 18px; right: 18px; border-top-width: 1px; border-right-width: 1px; }
+.crop.c { bottom: 18px; left: 18px; border-bottom-width: 1px; border-left-width: 1px; }
+.crop.d { bottom: 18px; right: 18px; border-bottom-width: 1px; border-right-width: 1px; }
+
+.kicker { font: 600 14px/1 var(--mono); letter-spacing: .16em; text-transform: uppercase; color: var(--orange); }
+h1 { font: 700 76px/0.98 var(--display); letter-spacing: -0.045em; }
+h2 { font: 700 58px/1.0 var(--display); letter-spacing: -0.04em; }
+.serif { font-family: var(--serif); font-style: italic; font-weight: 400; letter-spacing: -0.02em; }
+.o { color: var(--orange); }
+.lede { font: 400 21px/1.5 var(--text); color: var(--mute); }
+.lede b { color: var(--ink); font-weight: 600; }
+.num { font-family: var(--num); font-weight: 700; font-stretch: 75%; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.mono { font-family: var(--mono); }
+.key { display: inline-flex; align-items: center; height: 30px; padding: 0 10px; border-radius: 7px; font: 600 14px/1 var(--mono);
+  color: var(--ink); background: linear-gradient(#2b2926, #1d1b19); border: 1px solid #3a3733; box-shadow: 0 2px 0 #090807, inset 0 1px 0 rgba(255,255,255,.07); }
+
+/* a screenshot of the app, as a physical object */
+.shot { position: absolute; border-radius: 14px; overflow: hidden; background: #1b1b1d;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.09), 0 2px 0 rgba(255,255,255,.04) inset, 0 50px 120px -20px rgba(0,0,0,.85), 0 18px 40px rgba(0,0,0,.45); }
+.shot img { display: block; width: 100%; height: auto; }
+.shot.light { box-shadow: 0 0 0 1px rgba(0,0,0,.12), 0 50px 120px -20px rgba(0,0,0,.6), 0 18px 40px rgba(0,0,0,.3); }

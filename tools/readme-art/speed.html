@@ -1,0 +1,85 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="reel.css">
+<style>
+:root { --w:1600px; --h:940px; --gx: 60%; --gy: 60%; }
+.head { position: absolute; left: 96px; top: 112px; z-index: 30; }
+h2 { font-size: 62px; }
+h2 .serif { color: var(--amber); font-size: 70px; }
+.sub { position: absolute; right: 96px; top: 128px; width: 420px; text-align: right; font: 400 17px/1.55 var(--text); color: var(--mute); z-index: 30; }
+.sub b { color: var(--ink); font-weight: 600; }
+#chart { position: absolute; left: 96px; top: 330px; width: 1408px; height: 520px; z-index: 20; }
+.colh { position: absolute; top: 0; font: 600 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--dim); }
+.row { position: absolute; left: 0; width: 100%; height: 50px; border-top: 1px solid rgba(244,239,233,.06); }
+.fname { position: absolute; left: 0; top: 16px; font: 500 16px/1 var(--mono); color: var(--ink); }
+.fsize { position: absolute; left: 150px; top: 17px; width: 90px; text-align: right; font: 500 14px/1 var(--mono); color: var(--mute); }
+.sbar { position: absolute; top: 19px; height: 12px; left: 262px; border-radius: 2px; background: linear-gradient(90deg, #5b524a, #b9ab9c); }
+.whisk { position: absolute; top: 24px; height: 2px; background: rgba(255,106,26,.35); }
+.whisk::before, .whisk::after { content: ""; position: absolute; top: -5px; width: 1px; height: 12px; background: rgba(255,106,26,.5); }
+.whisk::before { left: 0; } .whisk::after { right: 0; }
+.ff { position: absolute; top: 18px; width: 14px; height: 14px; margin-left: -7px; border-radius: 50%; border: 2px solid #8d857c; background: var(--stage); }
+.on { position: absolute; top: 15px; width: 20px; height: 20px; margin-left: -10px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 4px rgba(255,106,26,.18), 0 0 22px rgba(255,106,26,.6); }
+.val { white-space: nowrap; position: absolute; top: 15px; font: 700 20px/1 var(--num); font-stretch: 75%; color: var(--ink); }
+.val small { font-size: 13px; color: var(--mute); margin-left: 2px; }
+.tick { position: absolute; top: 34px; bottom: 112px; width: 1px; background: rgba(244,239,233,.07); }
+.tlab { position: absolute; bottom: 92px; font: 500 12px/1 var(--mono); color: var(--dim); transform: translateX(-50%); }
+.phases { position: absolute; left: 0; bottom: 0; height: 58px; width: 100%; }
+.ph { top: 4px !important; }
+.pkey { position: absolute; top: 32px; display: flex; gap: 20px; font: 500 12px/1 var(--mono); color: var(--mute); white-space: nowrap; }
+.pkey span { display: inline-flex; align-items: center; gap: 7px; } .pkey i { width: 9px; height: 9px; border-radius: 2px; } .pkey b { color: var(--ink); font-weight: 600; }
+.pl { position: absolute; font: 500 11.5px/1 var(--mono); color: var(--mute); white-space: nowrap; padding-left: 6px; border-left: 1px solid #5d5852; height: 38px; }
+.pl.lo { top: 6px; height: 38px; } .pl.hi { top: -14px; height: 58px; }
+.ph { position: absolute; top: 0; height: 14px; border-radius: 1px; border-right: 2px solid var(--stage); display: flex; align-items: center; padding-left: 9px; font: 600 11.5px/1.1 var(--mono); color: #160c05; letter-spacing: .02em; white-space: nowrap; overflow: hidden; }
+.phl { position: absolute; bottom: 8px; font: 600 12px/1.3 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--mute); }
+.legend { position: absolute; right: 96px; top: 300px; display: flex; gap: 26px; font: 500 13px/1 var(--mono); color: var(--mute); z-index: 30; }
+.legend span { display: inline-flex; align-items: center; gap: 9px; }
+.lg-ff { width: 12px; height: 12px; border-radius: 50%; border: 2px solid #8d857c; }
+.lg-on { width: 13px; height: 13px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 12px rgba(255,106,26,.7); }
+.lg-w { width: 26px; height: 2px; background: rgba(255,106,26,.5); }
+</style></head><body>
+<div class="grid"></div>
+<div class="glow" style="left:1000px;top:380px;width:520px;height:500px;background:rgba(255,106,26,.13)"></div>
+<div class="crop a"></div><div class="crop b"></div><div class="crop c"></div><div class="crop d"></div>
+<div class="slate tl"><span class="dot"></span><b>PeekMD</b> reel / 01 / speed</div>
+<div class="slate tr">median of 9 cold starts · Core Ultra 9 275HX · Windows 11</div>
+
+<div class="head"><div class="kicker" style="margin-bottom:22px">Launch to file on screen</div>
+<h2>1.88 million times the bytes.<br><span class="serif">7.6 ms</span> longer.</h2></div>
+<p class="sub">From a <b>571-byte note</b> to a <b>1 GiB log</b>, the time from launch until the file is on screen moves from 219.4 ms to 227.0 ms. Logs of 64 MiB and up are memory-mapped, so only the lines on screen are read.</p>
+<div class="legend"><span><i class="lg-ff"></i>first frame</span><span><i class="lg-on"></i>on screen</span><span><i class="lg-w"></i>min to max</span></div>
+<div id="chart"></div>
+
+<script>
+const rows = [ // name, bytes, size label, first frame, on screen, min, max (BENCHMARKS.md, 0.2.0)
+  ["(no file)", 0, "–", 83.6, 214.6, 200.4, 260.2],
+  ["sample.md", 571, "571 B", 88.0, 219.4, 203.4, 238.8],
+  ["1k.log", 1024, "1 KiB", 84.4, 217.9, 201.1, 233.8],
+  ["big.md", 4.6e6, "4.6 MB", 84.5, 225.2, 199.7, 353.6],
+  ["10m.log", 10485760, "10 MiB", 84.9, 223.2, 209.3, 249.3],
+  ["100m.log", 104857600, "100 MiB", 78.9, 217.0, 201.0, 234.1],
+  ["1g.log", 1073741824, "1 GiB", 90.0, 227.0, 207.5, 231.8],
+];
+const C = document.getElementById("chart");
+const X0 = 560, X1 = 1250, MAX = 270, x = ms => X0 + (X1 - X0) * Math.min(ms, MAX) / MAX;
+const sw = b => b ? 200 * (Math.log2(b) - 9) / 21 : 0;
+const el = (cls, css, html = "") => { const d = document.createElement("div"); d.className = cls; Object.assign(d.style, css); d.innerHTML = html; return d; };
+C.append(el("colh", {left: "0px"}, "file"), el("colh", {left: "262px"}, "size, log scale"), el("colh", {left: X0 + "px"}, "milliseconds after launch, linear"));
+for (let t = 0; t <= 250; t += 50) { C.append(el("tick", {left: x(t) + "px"}), el("tlab", {left: x(t) + "px"}, t)); }
+rows.forEach((r, i) => {
+  const R = el("row", {top: 30 + i * 52 + "px"});
+  R.append(el("fname", {}, r[0]), el("fsize", {}, r[2]));
+  if (r[1]) R.append(el("sbar", {width: sw(r[1]) + "px", opacity: .45 + .55 * sw(r[1]) / 200}));
+  R.append(el("whisk", {left: x(r[5]) + "px", width: x(r[6]) - x(r[5]) + "px"}));
+  R.append(el("ff", {left: x(r[3]) + "px"}), el("on", {left: x(r[4]) + "px"}));
+  if (r[6] > MAX) R.append(el("val", {left: X1 + 4 + "px", top: "16px", color: "rgba(255,106,26,.6)", fontSize: "16px"}, "›"));
+  R.append(el("val", {left: "1290px", fontSize: "24px", top: "13px"}, r[4].toFixed(1) + "<small>ms</small>" + (r[6] > MAX ? ` <small style="color:var(--dim);font-family:var(--mono);font-stretch:100%;font-weight:500;font-size:11px;margin-left:8px">max ${r[6]}</small>` : "")));
+  C.append(R);
+});
+// where the first frame's 88.1 ms go (sample.md, 9 runs, cumulative medians)
+const P = el("phases", {});
+const ph = [[0, 15.4, "loader", "#6d5a4a"], [15.4, 49.9, "GPU + DirectWrite", "#a8673a"], [49.9, 73.7, "window", "#d9732e"], [73.7, 82.6, "", "#f2802d"], [82.6, 88.1, "", "#ff9a52"]];
+ph.forEach(p => P.append(el("ph", {left: x(p[0]) + "px", width: x(p[1]) - x(p[0]) + "px", background: p[3]})));
+P.append(el("pkey", {left: X0 + "px"}, ph.map((p, i) => `<span><i style="background:${p[3]}"></i>${["main", "GPU device, fonts", "window created", "shown", "first frame"][i]} <b>${p[1]}</b></span>`).join("")));
+P.append(el("phl", {left: "0px", bottom: "22px"}, "Where the first frame's<br>88.1 ms go"));
+P.append(el("phl", {left: x(98) + "px", bottom: "36px", textTransform: "none", letterSpacing: "0", color: "var(--mute)", fontWeight: 500}, "then the window stays hidden until its frames are composed,<br>so you never see it empty or half drawn"));
+C.append(P);
+</script>
+</body></html>

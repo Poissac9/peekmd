@@ -1,0 +1,39 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="reel.css">
+<style>
+:root { --w:1600px; --h:900px; --gx: 72%; --gy: 70%; }
+.left { position: absolute; left: 96px; top: 112px; width: 640px; z-index: 30; }
+.big { font: 700 168px/0.9 var(--num); font-stretch: 75%; letter-spacing: -0.03em; margin: 26px 0 8px -6px;
+  background: linear-gradient(180deg, #fff 30%, #ffb36b 75%, #ff6a1a); -webkit-background-clip: text; color: transparent; }
+.cap { font: 700 40px/1.12 var(--display); letter-spacing: -0.03em; }
+.cap .serif { color: var(--amber); font-size: 46px; }
+.facts { margin-top: 36px; display: grid; grid-template-columns: 1fr 1fr; gap: 16px 30px; }
+.facts div { font: 400 15.5px/1.45 var(--text); color: var(--mute); padding-left: 14px; border-left: 2px solid #3a2a1f; }
+.facts b { display: block; color: var(--ink); font-weight: 600; font-family: var(--mono); font-size: 14px; margin-bottom: 3px; }
+.crawl { position: absolute; left: 700px; top: 0; width: 1000px; height: 900px; perspective: 640px; perspective-origin: 55% 0%; z-index: 10;
+  mask-image: linear-gradient(to top, #000 30%, transparent 88%), linear-gradient(to right, transparent 0, #000 12%); mask-composite: intersect; }
+.crawl .plane { position: absolute; left: 60px; bottom: -40px; width: 940px; height: 2600px; transform-origin: 50% 100%; transform: rotateX(56deg);
+  background: #1b1b1d url(shots/log-tex.png) 0 100% / 1100px auto repeat-y; }
+.status { position: absolute; left: 96px; top: 790px; z-index: 30; display: flex; gap: 14px; }
+.status img { height: 34px; border-radius: 8px; padding: 0 4px; background: #1b1b1d; box-shadow: 0 0 0 1.5px var(--orange), 0 0 30px rgba(255,106,26,.35), 0 20px 40px rgba(0,0,0,.7); }
+.pin { position: absolute; z-index: 31; font: 600 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--orange); }
+</style></head><body>
+<div class="grid"></div>
+<div class="glow" style="left:900px;top:520px;width:700px;height:360px;background:rgba(255,106,26,.2)"></div>
+<div class="crop a"></div><div class="crop b"></div><div class="crop c"></div><div class="crop d"></div>
+<div class="slate tl"><span class="dot"></span><b>PeekMD</b> reel / 04 / big files</div>
+<div class="slate tr">1g.log · 1,073,741,824 bytes</div>
+<div class="left">
+  <div class="kicker">The files other editors give up on</div>
+  <div class="big">9,881,239</div>
+  <div class="cap">lines in a 1 GiB log,<br><span class="serif">opened in 75 ms.</span></div>
+  <div class="facts">
+    <div><b>memory-mapped</b>from 64 MiB up, only the visible lines are decoded</div>
+    <div><b>counted in the background</b>the first screen shows while lines are indexed</div>
+    <div><b>Shift+F</b>follows a growing log, like tail -f</div>
+    <div><b>Go to line</b>works anywhere in the file</div>
+  </div>
+</div>
+<div class="crawl"><div class="plane"></div></div>
+<div class="pin" style="left:96px;top:764px">PeekMD's own status bar, with this file open</div>
+<div class="status"><img src="shots/status-left.png"><img src="shots/status-right.png"></div>
+</body></html>

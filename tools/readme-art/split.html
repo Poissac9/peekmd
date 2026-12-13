@@ -1,0 +1,53 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="reel.css">
+<style>
+:root { --w:1600px; --h:1200px; --gx: 50%; --gy: 70%; }
+.head { position: absolute; left: 96px; top: 112px; z-index: 30; }
+h2 .serif { color: var(--amber); font-size: 66px; }
+.pairs { position: absolute; right: 96px; top: 118px; z-index: 30; display: grid; grid-template-columns: auto auto; gap: 16px 40px; }
+.pairs div { display: flex; gap: 12px; align-items: baseline; font: 400 17px/1.35 var(--text); color: var(--mute); }
+.pairs b { color: var(--ink); font-weight: 600; display: block; }
+.pairs code { font: 500 13px/1 var(--mono); color: var(--amber); }
+.n { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--orange); color: #1a0d04; font: 700 15px/26px var(--num); text-align: center; box-shadow: 0 0 16px rgba(255,106,26,.55); }
+.frame { position: absolute; left: 96px; top: 312px; width: 2248px; height: 1359px; transform: scale(0.6263); transform-origin: 0 0; z-index: 20;
+  border-radius: 22px; overflow: hidden; box-shadow: 0 0 0 2px rgba(255,255,255,.1), 0 80px 160px -30px rgba(0,0,0,.9); }
+.frame img, .frame svg { position: absolute; left: 0; top: 0; width: 2248px; height: 1359px; }
+.badge { position: absolute; width: 46px; height: 46px; border-radius: 50%; background: var(--orange); color: #1a0d04; font: 700 26px/46px var(--num); text-align: center; box-shadow: 0 0 0 6px rgba(13,12,11,.75), 0 0 30px rgba(255,106,26,.8); }
+</style></head><body>
+<div class="grid"></div>
+<div class="glow" style="left:500px;top:600px;width:700px;height:400px;background:rgba(255,106,26,.16)"></div>
+<div class="crop a"></div><div class="crop b"></div><div class="crop c"></div><div class="crop d"></div>
+<div class="slate tl"><span class="dot"></span><b>PeekMD</b> reel / 02 / split view</div>
+<div class="slate tr">live preview · parsed on a worker thread</div>
+<div class="head"><div class="kicker" style="margin-bottom:22px">Markdown, both ways</div>
+<h2>Write on the left.<br><span class="serif">Read</span> on the right.</h2></div>
+<div class="pairs">
+  <div><span class="n">1</span><span><b>GitHub callouts</b><code>&gt; [!TIP]</code></span></div>
+  <div><span class="n">2</span><span><b>Task lists you can tick</b><code>- [x]</code></span></div>
+  <div><span class="n">3</span><span><b>Tables, aligned</b><code>| ---: |</code></span></div>
+  <div><span class="n">4</span><span><b>Highlighted code</b><code>```rust</code></span></div>
+</div>
+<div class="frame" id="f"><img src="shots/split-dark.png"></div>
+<script>
+// pairs of boxes in capture pixels: [source, rendered]
+const P = [
+  [[28, 400, 1080, 508], [1160, 414, 2120, 508]],
+  [[28, 606, 752, 717], [1170, 592, 1772, 727]],
+  [[28, 814, 442, 992], [1164, 828, 2198, 1058]],
+  [[28, 1022, 842, 1224], [1164, 1094, 2198, 1287]],
+];
+const f = document.getElementById("f"), ns = "http://www.w3.org/2000/svg";
+const svg = document.createElementNS(ns, "svg"); svg.setAttribute("viewBox", "0 0 2248 1359");
+let holes = "", lines = "";
+P.forEach((pair, i) => pair.forEach(([a, b, c, d]) => {
+  holes += `<rect x="${a - 10}" y="${b - 8}" width="${c - a + 20}" height="${d - b + 16}" rx="14" fill="#000"/>`;
+  lines += `<rect x="${a - 10}" y="${b - 8}" width="${c - a + 20}" height="${d - b + 16}" rx="14" fill="none" stroke="#ff6a1a" stroke-width="3"/>`;
+}));
+svg.innerHTML = `<defs><mask id="m"><rect width="2248" height="1359" fill="#fff"/>${holes}</mask></defs>
+  <rect width="2248" height="1359" fill="rgba(8,7,6,.62)" mask="url(#m)"/>${lines}`;
+f.append(svg);
+P.forEach((pair, i) => pair.forEach(([a, b, c]) => {
+  const d = document.createElement("div"); d.className = "badge"; d.textContent = i + 1;
+  Object.assign(d.style, {left: c - 14 + "px", top: b - 32 + "px"}); f.append(d);
+}));
+</script>
+</body></html>

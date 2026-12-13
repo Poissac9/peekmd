@@ -1,0 +1,50 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="reel.css">
+<style>
+:root { --w:1600px; --h:840px; --gx: 78%; --gy: 45%; }
+.left { position: absolute; left: 96px; top: 118px; width: 640px; z-index: 30; }
+.brand { display: flex; align-items: center; gap: 18px; margin-bottom: 54px; }
+.brand img { width: 64px; height: 64px; filter: drop-shadow(0 8px 24px rgba(255,106,26,.35)); }
+.brand span { font: 700 34px/1 var(--display); letter-spacing: -0.03em; }
+.brand i { font: 500 13px/1 var(--mono); letter-spacing: .14em; color: var(--mute); text-transform: uppercase; font-style: normal; border: 1px solid #3a3631; border-radius: 99px; padding: 7px 11px; margin-left: 6px; }
+h1 { font-size: 80px; }
+h1 .serif { font-size: 88px; color: var(--amber); }
+.lede { margin-top: 28px; width: 560px; }
+.stats { position: absolute; left: 96px; bottom: 92px; display: flex; gap: 0; z-index: 30; }
+.stat { padding: 0 34px; border-left: 1px solid #34302b; }
+.stat:first-child { padding-left: 0; border-left: 0; }
+.stat .num { font-size: 58px; line-height: 1; }
+.stat .num small { font-size: 26px; color: var(--mute); margin-left: 4px; font-weight: 600; }
+.stat p { margin-top: 10px; font: 500 12.5px/1.35 var(--mono); letter-spacing: .06em; color: var(--mute); text-transform: uppercase; }
+.stage3d { position: absolute; left: 700px; top: 70px; width: 1200px; height: 800px; perspective: 2600px; z-index: 10; }
+.deck { position: absolute; inset: 0; transform-style: preserve-3d; transform: rotateY(-24deg) rotateX(8deg) rotateZ(-2deg); }
+.deck .shot { width: 1040px; }
+.s1 { left: 470px; top: -120px; transform: translateZ(-520px); filter: brightness(.55) saturate(.8); }
+.s2 { left: 250px; top: -20px; transform: translateZ(-260px); }
+.s3 { left: 20px; top: 175px; transform: translateZ(0); }
+.beam { position: absolute; left: 650px; top: 0; width: 3px; height: 840px; z-index: 5;
+  background: linear-gradient(transparent, var(--orange) 40%, var(--orange) 60%, transparent); opacity: .25; filter: blur(1px); }
+</style></head><body>
+<div class="grid"></div>
+<div class="glow" style="left:900px;top:120px;width:700px;height:520px;background:rgba(255,106,26,.22)"></div>
+<div class="glow" style="left:1250px;top:520px;width:500px;height:300px;background:rgba(255,180,107,.12)"></div>
+<div class="crop a"></div><div class="crop b"></div><div class="crop c"></div><div class="crop d"></div>
+<div class="slate tl"><span class="dot"></span><b>PeekMD</b> reel / 00 / cover</div>
+<div class="slate tr">t + 0.219 s <span style="color:var(--dim)">·</span> sample.md on screen</div>
+
+<div class="left">
+  <div class="brand"><img src="shots/icon.png"><span>PeekMD</span><i>Windows</i><i>macOS</i></div>
+  <h1>A <span class="o">1&nbsp;GiB</span> log opens<br><span class="serif">as fast as</span> a note.</h1>
+  <p class="lede">A Markdown and text editor written in Rust and drawn on the GPU. <b>No browser engine inside</b>, no installer, one file.</p>
+</div>
+<div class="stats">
+  <div class="stat"><div class="num">219<small>ms</small></div><p>571 B note,<br>launch to on screen</p></div>
+  <div class="stat"><div class="num">227<small>ms</small></div><p>1 GiB log,<br>launch to on screen</p></div>
+  <div class="stat"><div class="num">0</div><p>telemetry<br>calls</p></div>
+</div>
+
+<div class="stage3d"><div class="deck">
+  <div class="shot s1"><img src="shots/bigfile-dark2.png"></div>
+  <div class="shot s2 light"><img src="shots/viewer-light.png"></div>
+  <div class="shot s3"><img src="shots/split-dark.png"></div>
+</div></div>
+</body></html>

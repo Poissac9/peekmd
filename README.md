@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/cover.png" alt="PeekMD: a Markdown and text editor for Windows and macOS, split view with the formatting toolbar open" width="100%">
+  <img src="docs/readme/cover.png" alt="PeekMD for Windows and macOS: a 1 GiB log opens as fast as a note. A 571-byte note is on screen 219 ms after launch, a 1 GiB log 227 ms" width="100%">
 </p>
 
 <p align="center">
@@ -39,16 +39,16 @@
 
 <picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/readme/light.png">
-  <img src="docs/readme/viewer.png" alt="The PeekMD viewer showing the example tour document">
+  <img src="docs/readme/viewer.png" alt="The PeekMD viewer showing a Markdown document with a callout, a task list, a table and highlighted Rust code">
 </picture>
 
 ## How fast
 
-<img src="docs/readme/speed.png" alt="Bar chart: every file, from 571 bytes to 1 GiB, is on screen 217 to 227 ms after launch" width="100%">
+<img src="docs/readme/speed.png" alt="Chart: from a 571-byte note to a 1 GiB log, 1.88 million times the bytes, the time until the file is on screen goes from 219.4 ms to 227.0 ms. The first frame is ready at about 88 ms" width="100%">
 
-File size barely moves the number. The window holds itself back until the first frames are
-composed, so you never see an empty or half-drawn window; the first frame itself is ready at
-about 85 ms. All numbers are medians of 9 cold starts on one laptop (Core Ultra 9 275HX,
+File size barely moves the number: a 1 GiB log is on screen 7.6 ms after a 571-byte note. The
+window holds itself back until the first frames are composed, so you never see an empty or
+half-drawn window; the first frame itself is ready at about 88 ms. All numbers are medians of 9 cold starts on one laptop (Core Ultra 9 275HX,
 Windows 11).
 
 <details>
@@ -89,7 +89,24 @@ Smaller things that save typing:
 - Enter continues a list, a numbered list or a task list. Enter on an empty item ends it.
 - Right-click in the editor for the same commands as two rows of icons.
 
-<img src="docs/readme/split.png" alt="Split view: Markdown source with the formatting toolbar on the left, the rendered page on the right" width="100%">
+<img src="docs/readme/split.png" alt="Split view: Markdown source with the formatting toolbar on the left, the rendered page on the right, with a callout, a task list, a table and a code block matched between the two sides" width="100%">
+
+### Paste from anywhere
+
+In a Markdown file, Ctrl+V converts what you copied:
+
+- Formatted text from a browser, Word or Google Docs becomes Markdown. Links keep their address
+  (relative ones are resolved against the page they came from), and headings, bold and italic,
+  lists, tables and code blocks with their language come along.
+- A screenshot or a copied image is saved as a PNG in an `assets` folder next to the document
+  and inserted as `![](assets/image-….png)`.
+- Files copied in Explorer or Finder are linked. Images from another folder are copied into
+  `assets` first.
+
+Ctrl+Shift+V (Cmd+Option+Shift+V on a Mac) pastes plain text, and both are in the right-click
+menu.
+
+<img src="docs/readme/paste.png" alt="Copying a section of a web page with a link, a list and a table, and pasting it into handbook.md as Markdown with the full link addresses" width="100%">
 
 ### Open a link as a document
 
@@ -115,7 +132,7 @@ Files of 64 MiB or more are memory-mapped. The first screen appears at once whil
 background thread counts the lines, and from 512 MiB up the view is read-only. Shift+F
 follows a growing log like `tail -f`. Go to line works anywhere in the file.
 
-<img src="docs/readme/bigfile.png" alt="A 1 GiB log open in PeekMD: 9,847,695 lines, opened in 75 ms" width="100%">
+<img src="docs/readme/bigfile.png" alt="A 1 GiB log open in PeekMD: 9,881,239 lines, opened in 75 ms, 1.00 GB mapped" width="100%">
 
 ### Everything else
 

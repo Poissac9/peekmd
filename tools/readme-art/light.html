@@ -1,0 +1,18 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="reel.css">
+<style>
+:root { --w:1600px; --h:1010px; --gx: 50%; --gy: 50%; }
+body.paper { --stage: #f2ede6; --ink: #1d1a17; --mute: #7a7168; --line: rgba(29,26,23,.08); }
+body.paper .crop { border-color: rgba(29,26,23,.3); }
+body.paper::before { opacity: .05; mix-blend-mode: multiply; }
+.frame { position: absolute; left: 96px; top: 118px; width: 1408px; }
+.frame .shot { position: relative; width: 1408px; }
+.pin { position: absolute; z-index: 30; font: 600 12px/1 var(--mono); letter-spacing: .12em; text-transform: uppercase; color: var(--orange); display: flex; align-items: center; gap: 10px; }
+.pin::before { content: ""; width: 9px; height: 9px; border-radius: 50%; background: var(--orange); box-shadow: 0 0 0 4px rgba(255,106,26,.2); }
+</style></head><body class="paper">
+<div class="grid"></div>
+<div class="glow" style="left:300px;top:300px;width:1000px;height:500px;background:rgba(255,106,26,.12)"></div>
+<div class="crop a"></div><div class="crop b"></div><div class="crop c"></div><div class="crop d"></div>
+<div class="slate tl"><span class="dot"></span><b>PeekMD</b> reel / viewer / light theme</div>
+<div class="slate tr">no webview · laid out by PeekMD</div>
+<div class="frame"><div class="shot light"><img src="shots/viewer-light.png"></div></div>
+</body></html>

@@ -1,0 +1,65 @@
+<!doctype html><html><head><meta charset="utf-8"><link rel="stylesheet" href="reel.css">
+<style>
+:root { --w:1600px; --h:950px; --gx: 50%; --gy: 55%; }
+.head { position: absolute; left: 96px; top: 112px; z-index: 30; }
+h2 .serif { color: var(--amber); font-size: 66px; }
+.sub { position: absolute; right: 96px; top: 150px; width: 470px; font: 400 18px/1.55 var(--text); color: var(--mute); z-index: 30; }
+.sub b { color: var(--ink); font-weight: 600; }
+.web { position: absolute; left: 96px; top: 350px; width: 560px; height: 362px; z-index: 20; border-radius: 14px; overflow: hidden; background: #fbfaf8; color: #1f2328;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.12), 0 50px 120px -20px rgba(0,0,0,.85); transform: rotate(-1.6deg); }
+.bar { height: 42px; background: #ecebe8; display: flex; align-items: center; gap: 8px; padding: 0 14px; border-bottom: 1px solid #dcdad6; }
+.bar i { width: 11px; height: 11px; border-radius: 50%; background: #cfccc7; }
+.bar span { margin-left: 12px; flex: 1; height: 26px; border-radius: 13px; background: #fff; font: 400 12.5px/26px var(--text); color: #6b6b6b; padding-left: 14px; }
+.page { padding: 22px 30px; font: 400 15px/1.55 var(--text); }
+.page h3 { font: 650 24px/1.2 var(--display); margin-bottom: 10px; }
+.page a { color: #0969da; text-decoration: underline; text-underline-offset: 2px; }
+.page code { font: 500 13px var(--mono); background: #eceae6; padding: 1px 5px; border-radius: 4px; }
+.page ol { margin: 8px 0 12px 22px; } .page li { margin: 2px 0; }
+.page table { border-collapse: collapse; font-size: 14px; width: 70%; }
+.page td, .page th { border: 1px solid #d8d6d2; padding: 4px 10px; text-align: left; } .page th { background: #f1efec; }
+.page .s, .page th, .page td { background: rgba(9,105,218,.18); } .page .s { box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 1px 0; }
+.page th { background: rgba(9,105,218,.24); }
+.tag { position: absolute; font: 600 12px/1 var(--mono); letter-spacing: .14em; text-transform: uppercase; color: var(--mute); z-index: 30; }
+.flow { position: absolute; left: 676px; top: 520px; width: 196px; z-index: 30; text-align: center; }
+.flow .keys { display: flex; gap: 6px; justify-content: center; }
+.flow .key { height: 40px; padding: 0 14px; font-size: 16px; }
+.arrow { margin: 18px auto 14px; width: 150px; height: 18px; position: relative; }
+.arrow::before { content: ""; position: absolute; left: 0; right: 10px; top: 8px; height: 2px; background: linear-gradient(90deg, transparent, var(--orange)); }
+.arrow::after { content: ""; position: absolute; right: 0; top: 2px; border: 7px solid transparent; border-left: 12px solid var(--orange); border-right: 0; }
+.flow p { font: 500 12px/1.5 var(--mono); color: var(--mute); }
+.crop { }
+.out { position: absolute; left: 880px; top: 350px; width: 624px; height: 362px; overflow: hidden; border-radius: 14px; z-index: 20; background: #1b1b1d;
+  box-shadow: 0 0 0 1px rgba(255,255,255,.1), 0 0 0 1px rgba(255,106,26,.0), 0 50px 120px -20px rgba(0,0,0,.85), 0 0 80px -10px rgba(255,106,26,.25); }
+.out img { position: absolute; left: -6px; top: 0; width: 1247px; }
+.cards { position: absolute; left: 96px; right: 96px; top: 772px; display: grid; grid-template-columns: 1.25fr 1fr 1fr; gap: 20px; z-index: 30; }
+.card { border: 1px solid #2c2925; border-radius: 12px; padding: 18px 20px; background: rgba(255,255,255,.02); }
+.card .t { font: 600 16px/1.2 var(--text); margin-bottom: 9px; }
+.card .c { font: 500 13.5px/1.45 var(--mono); color: var(--amber); }
+.card .d { font: 400 13.5px/1.45 var(--text); color: var(--mute); margin-top: 6px; }
+</style></head><body>
+<div class="grid"></div>
+<div class="glow" style="left:900px;top:330px;width:620px;height:460px;background:rgba(255,106,26,.15)"></div>
+<div class="crop a"></div><div class="crop b"></div><div class="crop c"></div><div class="crop d"></div>
+<div class="slate tl"><span class="dot"></span><b>PeekMD</b> reel / 03 / paste</div>
+<div class="slate tr">windows · macos</div>
+<div class="head"><div class="kicker" style="margin-bottom:22px">Clipboard, converted</div>
+<h2>Copy a page.<br><span class="serif">Paste</span> Markdown.</h2></div>
+<p class="sub">Formatted text from a browser, Word or Google Docs lands as Markdown: <b>links keep their address</b>, relative ones are resolved against the page they came from, and headings, lists, tables and code come along.</p>
+
+<div class="tag" style="left:96px;top:318px">copied in the browser</div>
+<div class="web"><div class="bar"><i></i><i></i><i></i><span>github.com/Poissac9/peekmd/wiki/Releasing</span></div>
+<div class="page"><h3><span class="s">Releasing</span></h3><span class="s">Ship when <a>CI is green</a> and the <b>Mac build</b> is signed. From <i>Thursday's</i> review:</span>
+<ol><li><span class="s">Bump the version in <code>Cargo.toml</code></span></li><li><span class="s">Tag <code>v0.3.0</code> and push</span></li><li><span class="s">Post the <a>release note</a></span></li></ol>
+<table><tr><th>Asset</th><th style="text-align:right">Size</th></tr><tr><td>peekmd.exe</td><td style="text-align:right">11.8 MB</td></tr><tr><td>PeekMD.dmg</td><td style="text-align:right">12.6 MB</td></tr></table></div></div>
+
+<div class="flow"><div class="keys"><span class="key">Ctrl</span><span class="key">V</span></div><div class="arrow"></div><p>HTML Format<br>→ Markdown</p></div>
+
+<div class="tag" style="left:880px;top:318px">pasted into handbook.md</div>
+<div class="out"><img src="shots/paste-dark.png"></div>
+
+<div class="cards">
+  <div class="card"><div class="t">Paste a screenshot</div><div class="c">![](assets/image-0b0c79f7.png)</div><div class="d">Saved as a PNG next to the document, then linked.</div></div>
+  <div class="card"><div class="t">Paste copied files</div><div class="c">[report.pdf](report.pdf)</div><div class="d">Images are copied into assets/, other files linked.</div></div>
+  <div class="card"><div class="t">Just the text</div><div class="c">Ctrl+Shift+V</div><div class="d">Pastes plain text. Cmd+Option+Shift+V on a Mac.</div></div>
+</div>
+</body></html>

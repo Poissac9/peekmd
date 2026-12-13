@@ -68,11 +68,12 @@ jobs:
             if kill -0 $pid 2>/dev/null; then echo "PeekMD is running ($1)"; kill $pid; sleep 2; else echo "PeekMD exited ($1)"; exit 1; fi
           }
           d="$HOME/Library/Application Support/PeekMD"
-          rm -rf "$d"
-          run fresh
-          rm -rf "$d"; mkdir -p "$d"
-          echo '{"ui":{"setup_closed":true,"view":"split","view_chosen":true,"tools":true}}' > "$d/session.json"
-          run split
+          saved="$HOME/Library/Saved Application State/io.github.poissac9.peekmd.savedState"
+          split_session() { rm -rf "$d"; mkdir -p "$d"; echo '{"ui":{"setup_closed":true,"view":"split","view_chosen":true,"tools":true}}' > "$d/session.json"; }
+          split_session; rm -rf "$saved"; run 1-split
+          ls -la "$saved" 2>/dev/null || echo "no saved state"
+          rm -rf "$d" "$saved"; run 2-fresh
+          split_session; rm -rf "$saved"; run 3-split
 
       - uses: actions/upload-artifact@v4
         if: always()

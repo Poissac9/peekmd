@@ -147,6 +147,8 @@ Windows 10 or 11, x64.
 
 ### macOS (beta)
 
+<img src="docs/readme/macos.png" alt="PeekMD on macOS: split view of the tour file, with the Mac menu bar and window buttons" width="100%">
+
 Download [`PeekMD.dmg`](https://github.com/Poissac9/peekmd/releases/latest/download/PeekMD.dmg),
 open it and drag PeekMD to Applications. One app runs natively on Apple silicon and Intel Macs
 with macOS 11 or later. Settings, session and caches live in

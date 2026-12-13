@@ -3244,6 +3244,7 @@ impl Render for Workspace {
 // ------------------------------------------------------------ quick setup
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[cfg_attr(target_os = "macos", allow(dead_code))] // the Explorer and Windows switches
 enum SetupItem {
     DefaultApp,
     ContextMenu,

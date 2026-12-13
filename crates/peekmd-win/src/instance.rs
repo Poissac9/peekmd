@@ -204,6 +204,6 @@ mod tests {
         assert_eq!(f.cwd, PathBuf::from(r"C:\w"));
         let p = f.paths();
         assert_eq!(p.len(), 2);
-        assert_eq!(p[0], PathBuf::from(r"C:\w\a.md"));
+        assert_eq!(p[0], PathBuf::from(r"C:\w").join("a.md"));
     }
 }

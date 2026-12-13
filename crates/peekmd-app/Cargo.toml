@@ -34,6 +34,8 @@ mimalloc = { workspace = true, optional = true }
 # notify has no file-watching backend without one of its macOS features
 [target.'cfg(target_os = "macos")'.dependencies]
 notify = { workspace = true, features = ["macos_fsevent"] }
+# without font-kit gpui's macOS backend uses a text system that draws nothing
+gpui = { workspace = true, features = ["font-kit"] }
 
 [build-dependencies]
 embed-resource = "3"

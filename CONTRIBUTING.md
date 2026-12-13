@@ -33,8 +33,8 @@ build that's bigger. New dependencies need a reason.
 Bump `version` in the root `Cargo.toml`, commit, then tag and push:
 
 ```powershell
-git tag v0.2.1
-git push origin v0.2.1
+git tag v0.2.2
+git push origin v0.2.2
 ```
 
 The release workflow builds `peekmd.exe`, attaches it to a GitHub release and running copies

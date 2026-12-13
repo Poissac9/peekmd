@@ -56,6 +56,9 @@ jobs:
           PEEKMD_NO_UPDATE: "1"
         run: |
           mkdir -p shots
+          # the runner has no PeekMD profile: start in split view without the setup card
+          d="$HOME/Library/Application Support/PeekMD"; mkdir -p "$d"
+          echo '{"ui":{"setup_closed":true,"view":"split","view_chosen":true,"tools":true}}' > "$d/session.json"
           ./dist/PeekMD.app/Contents/MacOS/peekmd --new-instance docs/examples/tour.md > shots/stdout.txt 2>&1 &
           pid=$!
           sleep 15

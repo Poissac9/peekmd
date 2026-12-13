@@ -356,6 +356,25 @@ fn open_window_with(
         (None, true) => WindowBounds::Maximized(bounds),
         _ => WindowBounds::Windowed(bounds),
     };
+    // macOS: gpui opens a "maximized" window at its normal size and then sends a zoom, which
+    // toggles; when AppKit already sees the window as zoomed it un-zooms instead, and the
+    // window came up drawn at half size in one corner. Open a window that already fits the
+    // screen (below the menu bar, above the Dock) and never ask for a zoom at start-up.
+    #[cfg(target_os = "macos")]
+    let window_bounds = {
+        let screen = cx.primary_display().map(|d| d.bounds()).unwrap_or(bounds);
+        let b = match window_bounds {
+            WindowBounds::Windowed(b) | WindowBounds::Maximized(b) | WindowBounds::Fullscreen(b) => b,
+        };
+        let max_w = screen.size.width - px(40.);
+        let max_h = screen.size.height - px(140.); // menu bar and Dock
+        let fill = n == 0.0 && (session.window.is_none() || session.window.as_ref().is_some_and(|w| w.maximized));
+        let w = if fill || b.size.width > max_w { max_w } else { b.size.width };
+        let h = if fill || b.size.height > max_h { max_h } else { b.size.height };
+        let x = screen.origin.x + (screen.size.width - w) / 2. + px(if n == 0.0 { 0. } else { 28. * n });
+        let y = screen.origin.y + px(34.) + px(if n == 0.0 { 0. } else { 28. * n });
+        WindowBounds::Windowed(Bounds { origin: point(x, y), size: size(w, h) })
+    };
     let opts = WindowOptions {
         // macOS: the red/yellow/green buttons sit in PeekMD's own 44 px title bar
         titlebar: Some(TitlebarOptions {

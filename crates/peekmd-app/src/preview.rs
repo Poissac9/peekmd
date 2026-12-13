@@ -44,11 +44,11 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("space", PageDown, c),
         KeyBinding::new("home", DocStart, c),
         KeyBinding::new("end", DocEnd, c),
-        KeyBinding::new("ctrl-home", DocStart, c),
-        KeyBinding::new("ctrl-end", DocEnd, c),
-        KeyBinding::new("ctrl-c", Copy, c),
-        KeyBinding::new("ctrl-insert", Copy, c),
-        KeyBinding::new("ctrl-a", SelectAll, c),
+        KeyBinding::new(&crate::keys::k("ctrl-home"), DocStart, c),
+        KeyBinding::new(&crate::keys::k("ctrl-end"), DocEnd, c),
+        KeyBinding::new(&crate::keys::k("ctrl-c"), Copy, c),
+        KeyBinding::new(&crate::keys::k("ctrl-insert"), Copy, c),
+        KeyBinding::new(&crate::keys::k("ctrl-a"), SelectAll, c),
     ]);
 }
 

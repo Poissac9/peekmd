@@ -19,6 +19,9 @@ mod bench;
 mod editor;
 mod icons;
 mod input;
+mod keys;
+#[cfg(target_os = "macos")]
+mod macos;
 mod menu;
 mod naming;
 mod update;
@@ -189,6 +192,22 @@ fn main() {
     let files = args.files.clone();
     let args_background = args.background;
     let app = Application::new().with_assets(icons::Assets);
+    // macOS hands files from Finder (and from `open -a PeekMD file.md`) to the running app as
+    // URLs, including the ones it was launched with.
+    #[cfg(target_os = "macos")]
+    let (url_tx, mut url_rx) = futures::channel::mpsc::unbounded::<Vec<String>>();
+    #[cfg(target_os = "macos")]
+    {
+        app.on_open_urls(move |urls| {
+            let _ = url_tx.unbounded_send(urls);
+        });
+        let s = settings.clone();
+        app.on_reopen(move |cx| {
+            if cx.windows().is_empty() {
+                open_window(Vec::new(), s.clone(), Session::load(), s.restore_session, cx);
+            }
+        });
+    }
     bench::note("gpui_init_done_ms_since_main", bench::since_main());
     app.run(move |cx: &mut App| {
         bench::note("run_callback_ms_since_main", bench::since_main());
@@ -196,6 +215,19 @@ fn main() {
         preview::bind_keys(cx);
         input::bind_keys(cx);
         workspace::bind_keys(cx);
+        #[cfg(target_os = "macos")]
+        {
+            macos::set_menus(cx);
+            let settings = settings.clone();
+            cx.spawn(async move |cx| {
+                while let Some(urls) = url_rx.next().await {
+                    let paths = macos::paths_from_urls(&urls);
+                    let settings = settings.clone();
+                    cx.update(|cx| open_paths(paths, settings, cx)).ok();
+                }
+            })
+            .detach();
+        }
 
         let mut docs = Vec::new();
         let mut late = Vec::new();
@@ -262,6 +294,19 @@ fn handle_forward(f: peekmd_win::instance::Forwarded, settings: Settings, cx: &m
         return;
     }
     let paths = f.paths();
+    open_paths_probe(paths, probe, settings, cx);
+}
+
+/// Open files in the front window, or in a new window if none is open.
+#[cfg_attr(not(target_os = "macos"), allow(dead_code))]
+fn open_paths(paths: Vec<PathBuf>, settings: Settings, cx: &mut App) {
+    if paths.is_empty() {
+        return;
+    }
+    open_paths_probe(paths, None, settings, cx);
+}
+
+fn open_paths_probe(paths: Vec<PathBuf>, probe: Option<(u64, PathBuf)>, settings: Settings, cx: &mut App) {
     let target = cx.windows().into_iter().find_map(|w| w.downcast::<Workspace>());
     match target {
         Some(handle) => {
@@ -312,7 +357,12 @@ fn open_window_with(
         _ => WindowBounds::Windowed(bounds),
     };
     let opts = WindowOptions {
-        titlebar: Some(TitlebarOptions { title: Some("PeekMD".into()), appears_transparent: true, traffic_light_position: None }),
+        // macOS: the red/yellow/green buttons sit in PeekMD's own 44 px title bar
+        titlebar: Some(TitlebarOptions {
+            title: Some("PeekMD".into()),
+            appears_transparent: true,
+            traffic_light_position: if cfg!(target_os = "macos") { Some(point(px(14.), px(15.))) } else { None },
+        }),
         window_bounds: Some(window_bounds),
         window_min_size: Some(size(px(520.), px(340.))),
         app_id: Some("PeekMD".into()),

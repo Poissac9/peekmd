@@ -28,3 +28,28 @@ jobs:
         env:
           CARGO_TARGET_DIR: C:\t
         run: cargo build --profile fast -p peekmd-app
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Test
+        run: cargo test --profile fast --workspace --exclude gpui
+
+      - name: Build PeekMD.app (Apple Silicon)
+        env:
+          ARCHS: aarch64
+        run: bash packaging/macos/bundle.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: peekmd-macos-arm64
+          path: dist/PeekMD.dmg

@@ -59,9 +59,9 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: ThemeSetting::System,
-            font_family: "Cascadia Mono".into(),
+            font_family: MONO_FONT.into(),
             font_size: 15.0,
-            ui_font_family: "Segoe UI Variable Text".into(),
+            ui_font_family: UI_FONT.into(),
             word_wrap: true,
             line_numbers: false,
             tab_size: 4,
@@ -81,13 +81,39 @@ impl Default for Settings {
     }
 }
 
+/// Where settings.toml lives: `%APPDATA%\PeekMD` on Windows,
+/// `~/Library/Application Support/PeekMD` on macOS, `$XDG_CONFIG_HOME/peekmd` elsewhere.
 pub fn config_dir() -> PathBuf {
-    std::env::var_os("APPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("PeekMD")
+    #[cfg(windows)]
+    let dir = std::env::var_os("APPDATA").map(|d| PathBuf::from(d).join("PeekMD"));
+    #[cfg(target_os = "macos")]
+    let dir = home().map(|h| h.join("Library/Application Support/PeekMD"));
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let dir = std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".config"))).map(|d| d.join("peekmd"));
+    dir.unwrap_or_else(|| std::env::temp_dir().join("PeekMD"))
 }
 
+/// Session, recovery copies, caches and updates: `%LOCALAPPDATA%\PeekMD` on Windows,
+/// `~/Library/Application Support/PeekMD` on macOS, `$XDG_STATE_HOME/peekmd` elsewhere.
 pub fn state_dir() -> PathBuf {
-    std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir).join("PeekMD")
+    #[cfg(windows)]
+    let dir = std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PeekMD"));
+    #[cfg(target_os = "macos")]
+    let dir = Some(config_dir());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let dir = std::env::var_os("XDG_STATE_HOME").map(PathBuf::from).or_else(|| home().map(|h| h.join(".local/state"))).map(|d| d.join("peekmd"));
+    dir.unwrap_or_else(|| std::env::temp_dir().join("PeekMD"))
 }
+
+#[cfg(not(windows))]
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// Default editor font: Cascadia Mono ships with Windows 11, Menlo with every macOS.
+pub const MONO_FONT: &str = if cfg!(target_os = "macos") { "Menlo" } else { "Cascadia Mono" };
+/// Default interface font. ".SystemUIFont" is what GPUI resolves to San Francisco on macOS.
+pub const UI_FONT: &str = if cfg!(target_os = "macos") { ".SystemUIFont" } else { "Segoe UI Variable Text" };
 
 pub fn settings_path() -> PathBuf {
     config_dir().join("settings.toml")

@@ -5,14 +5,20 @@
 //! only then does the window offer it ("Restart" / "Later"). Restart swaps the files the way
 //! Windows allows for a running program: the running exe is renamed aside, the new one takes
 //! its name, and it starts with the session restored. The renamed file is removed on the
-//! next start. Nothing runs, and nothing is sent, when `auto_update = false`.
+//! next start. On macOS the release asset is a zipped `PeekMD.app`: it is unpacked next to
+//! the update, the running bundle is moved aside, the new one copied into its place and
+//! opened. Nothing runs, and nothing is sent, when `auto_update = false`.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 pub const REPO: &str = "Poissac9/peekmd";
-pub const ASSET: &str = "peekmd.exe";
+/// The release file for this platform.
+pub const ASSET: &str = if cfg!(target_os = "macos") { "PeekMD-macos.zip" } else { "peekmd.exe" };
+/// The first bytes of a valid download: a Windows program, or a zip archive.
+const MAGIC: &[u8] = if cfg!(target_os = "macos") { b"PK" } else { b"MZ" };
+const EXT: &str = if cfg!(target_os = "macos") { "zip" } else { "exe" };
 pub const FIRST_CHECK: Duration = Duration::from_secs(30);
 pub const EVERY: Duration = Duration::from_secs(2 * 60 * 60);
 
@@ -52,14 +58,14 @@ pub fn check() -> Result<Option<Ready>, String> {
     if !peekmd_web::release::is_newer(&rel.version, env!("CARGO_PKG_VERSION")) {
         return Ok(None);
     }
-    let exe = dir.join(format!("peekmd-{}.exe", rel.version));
+    let exe = dir.join(format!("peekmd-{}.{EXT}", rel.version));
     if !exe.metadata().is_ok_and(|m| m.len() > 100_000) {
         let part = dir.join(format!("peekmd-{}.part", rel.version));
         peekmd_win::net::download(&rel.asset_url, &part).map_err(|e| format!("Update download failed: {}", e.trim()))?;
-        let ok = std::fs::read(&part).is_ok_and(|b| b.len() > 100_000 && b.starts_with(b"MZ"));
+        let ok = std::fs::read(&part).is_ok_and(|b| b.len() > 100_000 && b.starts_with(MAGIC));
         if !ok {
             let _ = std::fs::remove_file(&part);
-            return Err("The downloaded update isn't a Windows program".into());
+            return Err("The downloaded update isn't a PeekMD release".into());
         }
         std::fs::rename(&part, &exe).map_err(|e| e.to_string())?;
     }
@@ -74,7 +80,44 @@ pub fn check() -> Result<Option<Ready>, String> {
     Ok(Some(Ready { version: rel.version, important: rel.important, exe }))
 }
 
+/// macOS: replace the running PeekMD.app with the one in the downloaded zip and open it.
+#[cfg(target_os = "macos")]
+pub fn install_and_restart(zip: &Path) -> Result<(), String> {
+    use std::process::Command;
+    let cur = std::env::current_exe().map_err(|e| e.to_string())?;
+    // …/PeekMD.app/Contents/MacOS/peekmd
+    let bundle = cur
+        .ancestors()
+        .nth(3)
+        .filter(|b| b.extension().is_some_and(|e| e == "app"))
+        .ok_or("PeekMD isn't running from an app bundle; download the new version from GitHub")?
+        .to_path_buf();
+    let unpack = zip.with_extension("unpacked");
+    let _ = std::fs::remove_dir_all(&unpack);
+    let ok = Command::new("/usr/bin/ditto").arg("-x").arg("-k").arg(zip).arg(&unpack).status().is_ok_and(|s| s.success());
+    let new_app = unpack.join("PeekMD.app");
+    if !ok || !new_app.join("Contents/MacOS/peekmd").exists() {
+        let _ = std::fs::remove_dir_all(&unpack);
+        return Err("The downloaded update couldn't be unpacked".into());
+    }
+    let aside = bundle.with_file_name("PeekMD.app.old");
+    let _ = std::fs::remove_dir_all(&aside);
+    std::fs::rename(&bundle, &aside).map_err(|e| format!("Couldn't replace PeekMD: {e}"))?;
+    let copied = Command::new("/usr/bin/ditto").arg(&new_app).arg(&bundle).status().is_ok_and(|s| s.success());
+    if !copied {
+        let _ = std::fs::remove_dir_all(&bundle);
+        let _ = std::fs::rename(&aside, &bundle);
+        let _ = std::fs::remove_dir_all(&unpack);
+        return Err("Couldn't install the update".into());
+    }
+    let _ = std::fs::remove_dir_all(&unpack);
+    let _ = std::fs::remove_file(zip);
+    Command::new("/usr/bin/open").arg("-n").arg(&bundle).args(["--args", "--new-instance"]).spawn().map_err(|e| format!("Installed; open PeekMD again ({e})"))?;
+    Ok(())
+}
+
 /// Put the new exe in place of the running one and start it. The caller quits afterwards.
+#[cfg(not(target_os = "macos"))]
 pub fn install_and_restart(new_exe: &Path) -> Result<(), String> {
     let cur = std::env::current_exe().map_err(|e| e.to_string())?;
     let aside = free_aside(&cur)?;
@@ -88,6 +131,7 @@ pub fn install_and_restart(new_exe: &Path) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(not(target_os = "macos"))]
 /// A name to move the running exe to: `peekmd.old.exe`, or `peekmd.prev.exe` when the old
 /// one is still in use by another running copy.
 fn free_aside(cur: &Path) -> Result<PathBuf, String> {
@@ -102,6 +146,10 @@ fn free_aside(cur: &Path) -> Result<PathBuf, String> {
 
 /// Remove the exe a previous update moved aside (fails quietly while it still runs).
 pub fn clean_up() {
+    #[cfg(target_os = "macos")]
+    if let Some(old) = std::env::current_exe().ok().and_then(|c| c.ancestors().nth(3).map(|b| b.with_file_name("PeekMD.app.old"))) {
+        let _ = std::fs::remove_dir_all(old);
+    }
     if let Ok(cur) = std::env::current_exe() {
         for name in ["peekmd.old.exe", "peekmd.prev.exe"] {
             let p = cur.with_file_name(name);

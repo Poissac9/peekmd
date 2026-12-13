@@ -39,40 +39,40 @@ actions!(
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Workspace");
     cx.bind_keys([
-        KeyBinding::new("ctrl-n", NewTab, c),
-        KeyBinding::new("ctrl-t", NewTab, c),
-        KeyBinding::new("ctrl-o", OpenFile, c),
-        KeyBinding::new("ctrl-s", Save, c),
-        KeyBinding::new("ctrl-shift-s", SaveAs, c),
-        KeyBinding::new("ctrl-w", CloseTab, c),
-        KeyBinding::new("ctrl-f4", CloseTab, c),
-        KeyBinding::new("ctrl-tab", NextTab, c),
-        KeyBinding::new("ctrl-pagedown", NextTab, c),
-        KeyBinding::new("ctrl-shift-tab", PrevTab, c),
-        KeyBinding::new("ctrl-pageup", PrevTab, c),
-        KeyBinding::new("ctrl-f", Find, c),
-        KeyBinding::new("ctrl-h", FindReplace, c),
+        KeyBinding::new(&crate::keys::k("ctrl-n"), NewTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-t"), NewTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-o"), OpenFile, c),
+        KeyBinding::new(&crate::keys::k("ctrl-s"), Save, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-s"), SaveAs, c),
+        KeyBinding::new(&crate::keys::k("ctrl-w"), CloseTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-f4"), CloseTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-tab"), NextTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-pagedown"), NextTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-tab"), PrevTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-pageup"), PrevTab, c),
+        KeyBinding::new(&crate::keys::k("ctrl-f"), Find, c),
+        KeyBinding::new(&crate::keys::k("ctrl-h"), FindReplace, c),
         KeyBinding::new("f3", FindNext, c),
         KeyBinding::new("shift-f3", FindPrev, c),
-        KeyBinding::new("ctrl-g", GotoLine, c),
+        KeyBinding::new(&crate::keys::k("ctrl-g"), GotoLine, c),
         KeyBinding::new("f2", RenameFile, c),
-        KeyBinding::new("ctrl-shift-o", OpenUrl, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-o"), OpenUrl, c),
         KeyBinding::new("alt-z", ToggleWrap, c),
-        KeyBinding::new("ctrl-e", CycleView, c),
+        KeyBinding::new(&crate::keys::k("ctrl-e"), CycleView, c),
         KeyBinding::new("f11", ToggleZen, c),
-        KeyBinding::new("ctrl-b", ToggleSidebar, c),
-        KeyBinding::new("ctrl-shift-p", CommandPalette, c),
+        KeyBinding::new(&crate::keys::k("ctrl-b"), ToggleSidebar, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-p"), CommandPalette, c),
         KeyBinding::new("f1", CommandPalette, c),
-        KeyBinding::new("ctrl-=", ZoomIn, c),
-        KeyBinding::new("ctrl-+", ZoomIn, c),
-        KeyBinding::new("ctrl-shift-=", ZoomIn, c),
-        KeyBinding::new("ctrl--", ZoomOut, c),
-        KeyBinding::new("ctrl-0", ZoomReset, c),
-        KeyBinding::new("ctrl-shift-n", NewWindow, c),
-        KeyBinding::new("ctrl-,", OpenSettings, c),
+        KeyBinding::new(&crate::keys::k("ctrl-="), ZoomIn, c),
+        KeyBinding::new(&crate::keys::k("ctrl-+"), ZoomIn, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-="), ZoomIn, c),
+        KeyBinding::new(&crate::keys::k("ctrl--"), ZoomOut, c),
+        KeyBinding::new(&crate::keys::k("ctrl-0"), ZoomReset, c),
+        KeyBinding::new(&crate::keys::k("ctrl-shift-n"), NewWindow, c),
+        KeyBinding::new(&crate::keys::k("ctrl-,"), OpenSettings, c),
         KeyBinding::new("f5", ReloadFromDisk, c),
         KeyBinding::new("escape", CloseOverlay, c),
-        KeyBinding::new("ctrl-q", Quit, c),
+        KeyBinding::new(&crate::keys::k("ctrl-q"), Quit, c),
     ]);
 }
 
@@ -104,7 +104,7 @@ fn palette_commands() -> Vec<(&'static str, &'static str, &'static str, Box<dyn 
         ("moon", "Toggle dark / light theme", "", Box::new(ToggleTheme)),
         ("tail", "Large file: toggle tail-follow", "Shift+F", Box::new(ToggleTailFollow)),
         ("refresh", "Reload from disk", "F5", Box::new(ReloadFromDisk)),
-        ("folder", "Reveal in Explorer", "", Box::new(RevealInExplorer)),
+        ("folder", if cfg!(target_os = "macos") { "Reveal in Finder" } else { "Reveal in Explorer" }, "", Box::new(RevealInExplorer)),
         ("copy", "Copy file path", "", Box::new(CopyPath)),
         ("settings", "Open settings (settings.toml)", "Ctrl+,", Box::new(OpenSettings)),
         ("menu", "Register \"Open with PeekMD\"", "", Box::new(RegisterOpenWith)),
@@ -700,7 +700,7 @@ impl Workspace {
         self.tabs[ix].view = Some(PreviewMode::Preview);
         self.apply_file_view(cx);
         self.schedule_md(ix, Duration::ZERO, cx);
-        self.show_toast(format!("Opened {} — Ctrl+S saves it as a file", crate::naming::clip(&d.title, 48)), cx);
+        self.show_toast(format!("Opened {} — {} saves it as a file", crate::naming::clip(&d.title, 48), crate::keys::hint("Ctrl+S")), cx);
         cx.notify();
     }
 
@@ -2066,7 +2066,8 @@ impl Workspace {
             .items_center()
             .h(px(44.))
             .flex_none()
-            .pl(px(8.))
+            // macOS draws its window buttons at the left edge of this bar
+            .pl(px(if cfg!(target_os = "macos") { 80. } else { 8. }))
             .gap(px(6.))
             .child(self.icon_button("palette-open", "command", self.overlay == Overlay::Palette).on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
                 if this.overlay == Overlay::Palette {
@@ -2082,7 +2083,17 @@ impl Workspace {
             .child(tabs)
             .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
             // keeps a strip to grab even when many tabs are open (the tabs shrink first)
-            .child(div().flex_1().min_w(px(48.)).h_full())
+            .child(
+                div().flex_1().min_w(px(48.)).h_full().when(cfg!(target_os = "macos"), |d| {
+                    d.on_mouse_down(gpui::MouseButton::Left, |e: &gpui::MouseDownEvent, window: &mut Window, _: &mut App| {
+                        if e.click_count == 2 {
+                            window.titlebar_double_click();
+                        } else {
+                            window.start_window_move();
+                        }
+                    })
+                }),
+            )
             .when(self.is_markdown_tab(cx), |d| d.child(self.view_segment(cx)))
             .child(self.icon_button("tb-search", "search", self.find_open).on_click(|_: &ClickEvent, window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(Find), cx)))
             .child(
@@ -2093,7 +2104,7 @@ impl Workspace {
                         cx.notify();
                     })),
             )
-            .child(
+            .when(!cfg!(target_os = "macos"), |d| d.child(
                 div()
                     .flex()
                     .flex_row()
@@ -2103,7 +2114,8 @@ impl Workspace {
                     .child(ctrl("min", "minimize", WindowControlArea::Min, false))
                     .child(ctrl("max", if maxed { "restore" } else { "maximize" }, WindowControlArea::Max, false))
                     .child(ctrl("close", "x", WindowControlArea::Close, true)),
-            )
+            ))
+            .when(cfg!(target_os = "macos"), |d| d.pr(px(8.)))
     }
 
     fn render_address(&self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -2180,7 +2192,7 @@ impl Workspace {
                     .on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_find(false, window, cx)))
                     .child(icon("search", t.icon, 14.))
                     .child(div().flex_1().child("Search in file"))
-                    .child(div().text_size(px(12.)).child("Ctrl+F")),
+                    .child(div().text_size(px(12.)).child(crate::keys::hint("Ctrl+F"))),
             )
             .child(self.icon_button("palette", "command", self.overlay == Overlay::Palette).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.open_overlay(Overlay::Palette, window, cx))))
     }
@@ -2549,7 +2561,7 @@ impl Workspace {
                 .items_center()
                 .justify_center()
                 .text_size(px(13.))
-                .font_family("Cascadia Mono")
+                .font_family(crate::settings::MONO_FONT)
                 .text_color(if on { t.text } else { t.text_faint })
                 .when(on, |d| d.bg(t.sel_item_bg).border_1().border_color(t.sel_item_border))
                 .hover(|s| s.bg(t.chrome_hover))
@@ -2875,7 +2887,7 @@ impl Workspace {
                         .gap(px(10.))
                         .child(icon(ico, if i == sel { t.accent } else { t.icon }, 15.))
                         .child(div().flex_1().child(label))
-                        .child(div().text_size(px(12.)).text_color(t.text_faint).child(keys)),
+                        .child(div().text_size(px(12.)).text_color(t.text_faint).child(crate::keys::hint(keys))),
                 );
             }
         }
@@ -3262,8 +3274,16 @@ impl SetupRegistry {
     }
 }
 
-const SETUP_LEFT: [SetupItem; 4] = [SetupItem::DefaultApp, SetupItem::ContextMenu, SetupItem::Background, SetupItem::Reopen];
-const SETUP_RIGHT: [SetupItem; 4] = [SetupItem::StartWithWindows, SetupItem::Autosave, SetupItem::PreviewBeside, SetupItem::OneWindow];
+#[cfg(not(target_os = "macos"))]
+const SETUP_LEFT: &[SetupItem] = &[SetupItem::DefaultApp, SetupItem::ContextMenu, SetupItem::Background, SetupItem::Reopen];
+#[cfg(not(target_os = "macos"))]
+const SETUP_RIGHT: &[SetupItem] = &[SetupItem::StartWithWindows, SetupItem::Autosave, SetupItem::PreviewBeside, SetupItem::OneWindow];
+// macOS: file types come from the app's Info.plist (Finder → Get Info → Open with), and the
+// Explorer and Windows start-up switches have no counterpart yet.
+#[cfg(target_os = "macos")]
+const SETUP_LEFT: &[SetupItem] = &[SetupItem::Reopen, SetupItem::Autosave];
+#[cfg(target_os = "macos")]
+const SETUP_RIGHT: &[SetupItem] = &[SetupItem::PreviewBeside, SetupItem::OneWindow];
 
 impl SetupItem {
     fn icon(self) -> &'static str {
@@ -3662,22 +3682,9 @@ fn fetch_link(plan: peekmd_web::Plan) -> Result<peekmd_web::WebDoc, String> {
     }
 }
 
-/// "ctrl-shift-x" → "Ctrl+Shift+X"
+/// "ctrl-shift-x" → "Ctrl+Shift+X" (or "⇧⌘X" on macOS)
 pub fn shortcut_label(key: &str) -> String {
-    if key.is_empty() {
-        return String::new();
-    }
-    key.split('-')
-        .filter(|p| !p.is_empty())
-        .map(|p| match p {
-            "ctrl" => "Ctrl".to_string(),
-            "shift" => "Shift".to_string(),
-            "alt" => "Alt".to_string(),
-            "minus" => "-".to_string(),
-            k => k.to_uppercase(),
-        })
-        .collect::<Vec<_>>()
-        .join("+")
+    crate::keys::hint(key)
 }
 
 /// Small hover card naming a toolbar button and its shortcut.

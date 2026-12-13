@@ -22,15 +22,15 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("delete", Delete, c),
         KeyBinding::new("left", Left, c),
         KeyBinding::new("right", Right, c),
-        KeyBinding::new("ctrl-left", WordLeft, c),
-        KeyBinding::new("ctrl-right", WordRight, c),
-        KeyBinding::new("ctrl-backspace", DeleteWordLeft, c),
+        KeyBinding::new(&crate::keys::k("ctrl-left"), WordLeft, c),
+        KeyBinding::new(&crate::keys::k("ctrl-right"), WordRight, c),
+        KeyBinding::new(&crate::keys::k("ctrl-backspace"), DeleteWordLeft, c),
         KeyBinding::new("shift-left", SelectLeft, c),
         KeyBinding::new("shift-right", SelectRight, c),
-        KeyBinding::new("ctrl-a", SelectAll, c),
-        KeyBinding::new("ctrl-v", Paste, c),
-        KeyBinding::new("ctrl-c", Copy, c),
-        KeyBinding::new("ctrl-x", Cut, c),
+        KeyBinding::new(&crate::keys::k("ctrl-a"), SelectAll, c),
+        KeyBinding::new(&crate::keys::k("ctrl-v"), Paste, c),
+        KeyBinding::new(&crate::keys::k("ctrl-c"), Copy, c),
+        KeyBinding::new(&crate::keys::k("ctrl-x"), Cut, c),
         KeyBinding::new("home", Home, c),
         KeyBinding::new("end", End, c),
         KeyBinding::new("enter", Submit, c),
@@ -38,6 +38,9 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("up", Up, c),
         KeyBinding::new("down", Down, c),
     ]);
+    if cfg!(target_os = "macos") {
+        cx.bind_keys([KeyBinding::new("cmd-left", Home, c), KeyBinding::new("cmd-right", End, c)]);
+    }
 }
 
 #[derive(Clone, Debug)]

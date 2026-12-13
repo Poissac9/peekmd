@@ -23,7 +23,8 @@ pub enum Entry {
 }
 
 pub fn item(icon: &'static str, label: impl Into<SharedString>, hint: impl Into<SharedString>, enabled: bool, on: impl Fn(&mut Window, &mut App) + 'static) -> Entry {
-    Entry::Item { icon, label: label.into(), hint: hint.into(), enabled, on: Rc::new(on) }
+    let hint: SharedString = hint.into();
+    Entry::Item { icon, label: label.into(), hint: crate::keys::hint(&hint).into(), enabled, on: Rc::new(on) }
 }
 
 pub fn icon_button(icon: &'static str, enabled: bool, on: impl Fn(&mut Window, &mut App) + 'static) -> IconButton {

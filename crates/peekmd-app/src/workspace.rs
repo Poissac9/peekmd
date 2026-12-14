@@ -3,7 +3,7 @@
 //! status bar. Layout and colors follow the rustyfiles look.
 
 use crate::bench;
-use crate::editor::{Editor, EditorConfig, EditorEvent};
+use crate::editor::{Editor, EditorConfig, EditorEvent, Paste};
 use crate::icons::icon_path;
 use crate::input::{InputEvent, LineInput};
 use crate::preview::{Preview, PreviewEvent};
@@ -600,6 +600,46 @@ impl Workspace {
         }
         cx.notify();
         ix
+    }
+
+    /// An untitled tab got an image pasted into it: Markdown from now on, in split view so
+    /// the picture shows next to its link.
+    fn make_markdown(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let editor = self.tabs[ix].editor.clone();
+        editor.update(cx, |e, cx| {
+            e.lang = Lang::Markdown;
+            e.rehighlight(cx);
+        });
+        if self.tabs[ix].preview.is_none() {
+            let zoom = self.tabs[ix].zoom;
+            let (pv, sub) = self.make_preview(None, zoom, window, cx);
+            self.tabs[ix].preview = Some(pv);
+            self.tabs[ix]._subs.push(sub);
+        }
+        self.tabs[ix].view = Some(PreviewMode::Split);
+        if ix == self.active {
+            self.apply_file_view(cx);
+        }
+        self.schedule_md(ix, Duration::ZERO, cx);
+        cx.notify();
+    }
+
+    /// Ctrl+V while the viewer has the keys: show the editor next to it and paste at the end.
+    fn paste_in_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.view == PreviewMode::Editor || !self.is_markdown_tab(cx) {
+            return;
+        }
+        let Some(editor) = self.tabs.get(self.active).map(|t| t.editor.clone()) else { return };
+        if !editor.read(cx).doc.is_editable() {
+            self.show_toast("This file is read-only".into(), cx);
+            return;
+        }
+        if self.view == PreviewMode::Preview {
+            self.set_view(PreviewMode::Split, window, cx);
+        } else {
+            self.focus_editor(window, cx);
+        }
+        editor.update(cx, |e, cx| e.paste_at_end(window, cx));
     }
 
     fn make_preview(&self, base_dir: Option<PathBuf>, zoom: f32, window: &mut Window, cx: &mut Context<Self>) -> (Entity<Preview>, Subscription) {
@@ -1216,6 +1256,7 @@ impl Workspace {
             }
             EditorEvent::WantsEditable(text) => self.make_editable(ix, text.clone(), window, cx),
             EditorEvent::FollowToggled => cx.notify(),
+            EditorEvent::BecameMarkdown => self.make_markdown(ix, window, cx),
         }
     }
 
@@ -1249,6 +1290,7 @@ impl Workspace {
             }
             PreviewEvent::OpenLink(url) => self.open_link(ix, url.clone(), window, cx),
             PreviewEvent::Notice(msg) => self.show_toast(msg.clone(), cx),
+            PreviewEvent::Paste => self.paste_in_viewer(window, cx),
         }
     }
 
@@ -2011,6 +2053,23 @@ impl Workspace {
                     .when(active, |d| d.bg(t.tab_bg).border_1().border_color(t.tab_border).text_color(t.text))
                     .when(!active, |d| d.text_color(t.text_muted).hover(|s| s.bg(t.chrome_hover)))
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
+                    // drag a tab along the strip to move it; the tab it's dropped on marks the
+                    // side it will land on
+                    .on_drag(DraggedTab { ix, name: name.clone().into(), md: e.lang == Lang::Markdown, theme: t.clone() }, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .drag_over::<DraggedTab>({
+                        let accent = t.accent;
+                        move |s, d, _, _| {
+                            let s = s.border_color(accent);
+                            if d.ix > ix {
+                                s.border_l_2()
+                            } else if d.ix < ix {
+                                s.border_r_2()
+                            } else {
+                                s
+                            }
+                        }
+                    })
+                    .on_drop(cx.listener(move |this, d: &DraggedTab, _, cx| this.move_tab(d.ix, ix, cx)))
                     .on_mouse_down(gpui::MouseButton::Middle, cx.listener(move |this, _, window, cx| this.close_tab(ix, window, cx)))
                     .on_mouse_down(gpui::MouseButton::Right, cx.listener(move |this, ev: &gpui::MouseDownEvent, _, cx| {
                         this.tab_menu = Some((ix, ev.position));
@@ -2198,6 +2257,20 @@ impl Workspace {
     }
 
     /// Close every tab after `ix` (right to left, so indices stay valid; unsaved ones ask).
+    /// Move a tab to another place in the strip; the active tab stays active.
+    fn move_tab(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+        if from == to || from >= self.tabs.len() || to >= self.tabs.len() {
+            return;
+        }
+        let active = self.tabs[self.active].editor.clone();
+        let tab = self.tabs.remove(from);
+        self.tabs.insert(to, tab);
+        self.active = self.tab_ix_for_editor(&active).unwrap_or(to);
+        self.tab_menu = None;
+        self.save_session(cx);
+        cx.notify();
+    }
+
     fn close_tabs_right(&mut self, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
         for j in (ix + 1..self.tabs.len()).rev() {
             self.close_tab(j, window, cx);
@@ -2992,6 +3065,7 @@ impl Render for Workspace {
                     .on_mouse_up(gpui::MouseButton::Left, cx.listener(|this, _, _, cx| this.end_split_drag(cx)))
             })
             .on_action(cx.listener(|this, _: &NewTab, window, cx| this.new_tab(window, cx)))
+            .on_action(cx.listener(|this, _: &Paste, window, cx| this.paste_in_viewer(window, cx)))
             .on_action(cx.listener(|_, _: &OpenFile, window, cx| {
                 let rx = cx.prompt_for_paths(PathPromptOptions { files: true, directories: false, multiple: true, prompt: None });
                 cx.spawn_in(window, async move |this, cx| {
@@ -3686,6 +3760,39 @@ fn fetch_link(plan: peekmd_web::Plan) -> Result<peekmd_web::WebDoc, String> {
 /// "ctrl-shift-x" → "Ctrl+Shift+X" (or "⇧⌘X" on macOS)
 pub fn shortcut_label(key: &str) -> String {
     crate::keys::hint(key)
+}
+
+/// A tab being dragged to a new place, drawn under the pointer while it moves.
+#[derive(Clone)]
+struct DraggedTab {
+    ix: usize,
+    name: SharedString,
+    md: bool,
+    theme: Theme,
+}
+
+impl Render for DraggedTab {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let t = &self.theme;
+        div()
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(8.))
+            .h(px(32.))
+            .px(px(10.))
+            .max_w(px(220.))
+            .rounded(px(8.))
+            .bg(t.tab_bg)
+            .border_1()
+            .border_color(t.accent)
+            .shadow_md()
+            .opacity(0.92)
+            .text_size(px(14.))
+            .text_color(t.text)
+            .child(icon(if self.md { "file-md" } else { "file-text" }, t.folder, 15.))
+            .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().child(self.name.clone()))
+    }
 }
 
 /// Small hover card naming a toolbar button and its shortcut.

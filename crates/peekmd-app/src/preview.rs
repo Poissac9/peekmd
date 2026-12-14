@@ -1,7 +1,7 @@
 //! Native Markdown preview: `peekmd_md` blocks rendered as GPUI elements inside a virtualized
 //! `list()`, so only blocks on screen are laid out. No HTML, no webview.
 
-use crate::editor::{Copy, DocEnd, DocStart, MoveDown, MoveUp, PageDown, PageUp, SelectAll};
+use crate::editor::{Copy, DocEnd, DocStart, MoveDown, MoveUp, PageDown, PageUp, Paste, SelectAll};
 use crate::icons::icon_path;
 use crate::menu;
 use crate::theme::Theme;
@@ -30,12 +30,16 @@ pub enum PreviewEvent {
     OpenLink(String),
     /// A short status message for the toast.
     Notice(String),
+    /// Paste from the menu: the workspace adds it at the end of the document.
+    Paste,
 }
 
 /// Keys for the viewer (its own context, so they don't reach the hidden editor).
 pub fn bind_keys(cx: &mut App) {
     let c = Some("Preview");
     cx.bind_keys([
+        // handled by the workspace: opens the split view and pastes at the end
+        KeyBinding::new(&crate::keys::k("ctrl-v"), Paste, c),
         KeyBinding::new("up", MoveUp, c),
         KeyBinding::new("down", MoveDown, c),
         KeyBinding::new("pageup", PageUp, c),
@@ -575,10 +579,17 @@ impl Preview {
         .detach();
     }
 
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        cx.emit(PreviewEvent::Paste);
+        cx.notify();
+    }
+
     fn render_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let m = self.menu.as_ref()?;
         let w = cx.weak_entity();
         let has_sel = self.has_selection();
+        let can_paste = cx.read_from_clipboard().is_some() || gpui::peekmd_clipboard::has_image_or_files();
         let on = |f: fn(&mut Preview, &mut Context<Preview>)| {
             let w = w.clone();
             move |_: &mut Window, cx: &mut App| {
@@ -589,7 +600,7 @@ impl Preview {
             menu::Entry::Icons(vec![
                 menu::icon_button("scissors", false, |_, _| {}),
                 menu::icon_button("copy", has_sel, on(|p, cx| p.copy(cx))),
-                menu::icon_button("paste", false, |_, _| {}),
+                menu::icon_button("paste", can_paste, on(|p, cx| p.paste(cx))),
                 menu::icon_button("select-all", true, on(|p, cx| p.select_all(cx))),
                 menu::icon_button("trash", false, |_, _| {}),
             ]),
@@ -619,6 +630,7 @@ impl Preview {
             entries.push(menu::Entry::Separator);
         }
         entries.push(menu::item("copy", "Copy", "Ctrl+C", has_sel, on(|p, cx| p.copy(cx))));
+        entries.push(menu::item("paste", "Paste at the end", "Ctrl+V", can_paste, on(|p, cx| p.paste(cx))));
         entries.push(menu::item("select-all", "Select all", "Ctrl+A", true, on(|p, cx| p.select_all(cx))));
         entries.push(menu::item("undo", "Undo", "Ctrl+Z", false, |_, _| {}));
         let dismiss: menu::Handler = Rc::new(move |_, cx| {
@@ -1279,28 +1291,47 @@ fn render_block(
                     )
                     .into_any_element()
             }
-            _ => div()
-                .w_full()
-                .py(px(4.))
-                .pl(indent)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(6.))
-                        .items_center()
-                        .px(px(10.))
-                        .py(px(6.))
-                        .rounded(px(6.))
-                        .border_1()
-                        .border_color(t.card_border)
-                        .text_color(t.text_muted)
-                        .text_size(px(12.5 * s))
-                        .child(svg().path(icon_path("image")).size(px(14.)).text_color(t.text_muted))
-                        .when(!alt.is_empty(), |d| d.child(SharedString::from(alt.clone())).child(svg().path(icon_path("link")).size(px(12.)).text_color(t.text_faint)))
-                        .child(SharedString::from(url.clone())),
-                )
-                .into_any_element(),
+            _ => {
+                // why there's no picture, then the address and the alt text, wrapped to the column
+                let why = if url.starts_with("data:") {
+                    "Embedded image"
+                } else if is_remote(url) {
+                    "Web image not loaded"
+                } else {
+                    "Image not found"
+                };
+                let shown = if url.starts_with("data:") { "data:…".to_string() } else { url.clone() };
+                div()
+                    .w_full()
+                    .py(px(4.))
+                    .pl(indent)
+                    .child(
+                        div()
+                            .max_w_full()
+                            .flex()
+                            .flex_col()
+                            .gap(px(4.))
+                            .px(px(12.))
+                            .py(px(8.))
+                            .rounded(px(6.))
+                            .border_1()
+                            .border_color(t.card_border)
+                            .text_size(px(12.5 * s))
+                            .child(
+                                div()
+                                    .flex()
+                                    .flex_row()
+                                    .flex_wrap()
+                                    .gap(px(8.))
+                                    .items_center()
+                                    .child(svg().path(icon_path("image")).flex_none().size(px(14.)).text_color(t.text_muted))
+                                    .child(div().flex_none().text_color(t.text_muted).child(why))
+                                    .child(div().min_w_0().text_color(t.text_faint).font_family(ctx.code_font.clone()).child(SharedString::from(shown))),
+                            )
+                            .when(!alt.is_empty(), |d| d.child(div().w_full().text_color(t.text_muted).child(SharedString::from(alt.clone())))),
+                    )
+                    .into_any_element()
+            }
         },
         BlockKind::Html(h) | BlockKind::FrontMatter(h) => div()
             .w_full()

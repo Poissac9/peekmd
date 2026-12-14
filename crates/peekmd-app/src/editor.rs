@@ -144,6 +144,8 @@ pub enum EditorEvent {
     /// The user typed into a memory-mapped document: the workspace converts it to a rope.
     WantsEditable(String),
     FollowToggled,
+    /// An image or files were pasted into a plain untitled tab: it's Markdown from now on.
+    BecameMarkdown,
 }
 
 #[derive(Clone, Debug)]
@@ -618,7 +620,7 @@ impl Editor {
         (a, b)
     }
 
-    fn set_head(&mut self, head: usize, extend: bool, cx: &mut Context<Self>) {
+    pub(crate) fn set_head(&mut self, head: usize, extend: bool, cx: &mut Context<Self>) {
         let head = head.min(self.doc.len());
         if extend {
             self.sel.head = head;
@@ -1035,10 +1037,36 @@ impl Editor {
                 }
             }
         }
-        if self.lang == Lang::Markdown && self.doc.is_editable() && self.paste_rich(cx) {
+        // an untitled tab is plain text until an image or files are pasted into it
+        let untitled = self.doc.path.is_none() && self.lang == Lang::Plain;
+        if (self.lang == Lang::Markdown || untitled) && self.doc.is_editable() && self.paste_rich(untitled, cx) {
+            return;
+        }
+        if cx.read_from_clipboard().and_then(|i| i.text()).is_none() && gpui::peekmd_clipboard::has_image_or_files() {
+            self.status = Some("Images and files paste into Markdown (.md) files".into());
+            cx.notify();
             return;
         }
         self.paste_plain(&PastePlain, w, cx);
+    }
+
+    /// Ctrl+V in the viewer: what's on the clipboard goes at the end of the document, after a
+    /// blank line.
+    pub fn paste_at_end(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let has_something = cx.read_from_clipboard().and_then(|i| i.text()).is_some() || gpui::peekmd_clipboard::has_image_or_files();
+        if !has_something || !self.doc.is_editable() {
+            return;
+        }
+        let n = self.doc.len();
+        self.set_head(n, false, cx);
+        let last = self.doc.byte_to_line(n);
+        let blank = |l: usize| self.doc.slice_to_string(self.doc.line_start(l)..self.doc.line_end(l)).trim().is_empty();
+        let gap = if !blank(last) { "\n\n" } else if last > 0 && !blank(last - 1) { "\n" } else { "" };
+        if !gap.is_empty() {
+            let gap = normalize_to(gap, self.doc.line_ending).into_owned();
+            self.insert(&gap, EditKind::Other, cx);
+        }
+        self.paste(&Paste, w, cx);
     }
 
     /// Ctrl+Shift+V: the clipboard's plain text, whatever else is on it.
@@ -1051,8 +1079,12 @@ impl Editor {
 
     /// Paste into Markdown: formatted text as Markdown, an image as a file in `assets` and a
     /// link to it. False when plain text is the best there is.
-    fn paste_rich(&mut self, cx: &mut Context<Self>) -> bool {
-        match crate::paste::read(self.doc.path.as_deref()) {
+    fn paste_rich(&mut self, untitled: bool, cx: &mut Context<Self>) -> bool {
+        let rich = crate::paste::read(self.doc.path.as_deref(), !untitled);
+        if untitled && !matches!(rich, crate::paste::Rich::Plain) {
+            cx.emit(EditorEvent::BecameMarkdown);
+        }
+        match rich {
             crate::paste::Rich::Plain => false,
             crate::paste::Rich::Markdown(md) => {
                 let md = self.fit_blocks(&md);

@@ -19,10 +19,11 @@ pub struct ImageJob {
     doc: Option<PathBuf>,
 }
 
-/// Decide what a paste into the Markdown file at `doc` should insert.
-pub fn read(doc: Option<&Path>) -> Rich {
+/// Decide what a paste into the Markdown file at `doc` should insert. With `formatted` false
+/// (a plain untitled tab) copied text stays plain; only images and files are taken.
+pub fn read(doc: Option<&Path>, formatted: bool) -> Rich {
     let clip = gpui::peekmd_clipboard::read();
-    if let Some(html) = &clip.html {
+    if let Some(html) = clip.html.as_ref().filter(|_| formatted) {
         let (frag, url) = crate::html_md::split_cf_html(html);
         let c = crate::html_md::convert(&frag, url.as_deref());
         // "Copy image" in a browser puts both an <img> and the picture: keep the picture

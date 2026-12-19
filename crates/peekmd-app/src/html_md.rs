@@ -417,6 +417,15 @@ impl Renderer {
                 self.formatted = true;
                 out.push(Block { kind: Kind::WordItem, text: format!("{}{bullet} {body}", "  ".repeat(level.saturating_sub(1))) });
             }
+            // a paragraph typed as "• item" (Reddit, chat apps, some docs) is a list item
+            "p" | "div" if bullet_para(n) => {
+                let body = finish_inline(&self.inline_kids(&n.kids, st));
+                let body = body.trim_start().trim_start_matches(BULLETS).trim_start().to_string();
+                if !body.is_empty() {
+                    self.formatted = true;
+                    out.push(Block { kind: Kind::WordItem, text: format!("- {body}") });
+                }
+            }
             "ul" | "ol" => {
                 let text = self.list(n, st);
                 if !text.is_empty() {
@@ -856,6 +865,20 @@ fn drop_language_labels(blocks: &mut Vec<Block>) {
     }
 }
 
+const BULLETS: &[char] = &['•', '◦', '▪', '‣', '·'];
+
+/// A paragraph whose text starts with a typed bullet and a space, holding no other blocks.
+fn bullet_para(n: &Node) -> bool {
+    if n.kids.iter().any(|k| matches!(k, Child::El(e) if matches!(e.tag.as_str(), "p" | "div" | "ul" | "ol" | "table" | "pre" | "blockquote"))) {
+        return false;
+    }
+    let mut t = String::new();
+    raw_text(&n.kids, &mut t);
+    let t = t.trim_start_matches([' ', '\u{a0}', '\n', '\t']);
+    let mut c = t.chars();
+    c.next().is_some_and(|b| BULLETS.contains(&b)) && c.next().is_some_and(|w| w == ' ' || w == '\u{a0}')
+}
+
 fn is_word_list_para(n: &Node) -> bool {
     n.class().contains("MsoListParagraph") || n.style().contains("mso-list:l")
 }
@@ -1011,6 +1034,13 @@ mod tests {
         assert_eq!(md(r#"<a href="https://a.io">https://a.io</a>"#), "<https://a.io>");
         assert_eq!(md(r#"<a href="https://en.wikipedia.org/wiki/Rust_(language)">Rust</a>"#), r"[Rust](https://en.wikipedia.org/wiki/Rust_\(language\))");
         assert!(convert("<a href=\"https://x.io\">x</a>", None).formatted);
+    }
+
+    #[test]
+    fn typed_bullets_become_a_list() {
+        let c = convert("<p>Courses</p><p>• <a href=\"https://a.io\">Andrew</a>'s course</p><p>• Joseph's course</p><p>Next</p>", None);
+        assert!(c.formatted);
+        assert_eq!(c.markdown, "Courses\n\n- [Andrew](https://a.io)'s course\n- Joseph's course\n\nNext");
     }
 
     #[test]

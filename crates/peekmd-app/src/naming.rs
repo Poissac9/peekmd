@@ -100,6 +100,32 @@ pub fn suggested_file_name(d: &Document, ext: &str) -> String {
     format!("{name}.{ext}")
 }
 
+/// A tab label of at most `max` characters that still tells files apart: the extension goes
+/// first, then the middle of the name, so both its start and its end stay readable
+/// ("the only tiktok…scale it").
+pub fn fit_label(name: &str, max: usize) -> String {
+    let n = name.chars().count();
+    if n <= max {
+        return name.to_string();
+    }
+    let stem = match name.rfind('.') {
+        Some(i) if i > 0 && name.len() - i <= 6 => &name[..i],
+        _ => name,
+    };
+    let chars: Vec<char> = stem.trim_end().chars().collect();
+    if chars.len() <= max {
+        return chars.into_iter().collect();
+    }
+    let max = max.max(2);
+    // the start usually names the file; keep the larger part of it
+    let tail = (max - 1) * 2 / 5;
+    let head = max - 1 - tail;
+    let mut out: String = chars[..head].iter().collect::<String>().trim_end().to_string();
+    out.push('…');
+    out.extend(chars[chars.len() - tail..].iter().collect::<String>().trim_start().chars());
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -129,5 +155,14 @@ mod tests {
         assert_eq!(suggested_file_name(&doc("# a/b: c?\n"), "md"), "a b c.md");
         assert_eq!(suggested_file_name(&doc(""), "md"), "Untitled.md");
         assert_eq!(suggested_file_name(&doc("...dots..."), "txt"), "dots.txt");
+    }
+
+    #[test]
+    fn labels_shrink_from_the_middle() {
+        assert_eq!(fit_label("beta.md", 10), "beta.md");
+        assert_eq!(fit_label("Apple_Ads_Guide.md", 16), "Apple_Ads_Guide");
+        assert_eq!(fit_label("83 God-Mode SEO Backlink Tips.md", 12), "83 God-…Tips");
+        assert_eq!(fit_label("app-stack.md", 6), "app…ck");
+        assert_eq!(fit_label("README", 3), "RE…");
     }
 }

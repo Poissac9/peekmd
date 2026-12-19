@@ -177,6 +177,15 @@ pub struct Workspace {
     view_chosen: bool,
     /// right-click menu of a tab: (tab index, window position)
     tab_menu: Option<(usize, gpui::Point<gpui::Pixels>)>,
+    /// tab under the pointer: narrow inactive tabs show their × only then
+    hover_tab: Option<usize>,
+    /// free width in the title bar last frame (tab strip + spare drag strip), for fitting tab
+    /// names to it
+    tab_room: std::rc::Rc<std::cell::Cell<f32>>,
+    /// the tab strip scrolls sideways when tabs can't shrink further
+    tab_scroll: gpui::ScrollHandle,
+    /// active tab last scrolled into view
+    tab_shown: std::cell::Cell<Option<usize>>,
     /// heading (0) or insert (1) dropdown of the Markdown format toolbar
     fmt_menu: Option<(u8, gpui::Point<gpui::Pixels>)>,
     setup_reg: SetupRegistry,
@@ -280,6 +289,10 @@ impl Workspace {
             setup_open: !session.ui.setup_closed,
             view_chosen: session.ui.view_chosen,
             tab_menu: None,
+            hover_tab: None,
+            tab_room: Default::default(),
+            tab_scroll: gpui::ScrollHandle::new(),
+            tab_shown: Default::default(),
             fmt_menu: None,
             setup_reg: if session.ui.setup_closed { SetupRegistry::default() } else { SetupRegistry::read() },
             window_state: session.window.clone(),
@@ -2025,12 +2038,54 @@ impl Workspace {
 
     fn render_titlebar(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let t = self.theme.clone();
-        let mut tabs = div().flex().flex_row().items_center().gap(px(6.)).min_w(px(0.)).overflow_hidden();
+        let mut tabs = div().id("tab-strip").flex().flex_row().items_center().gap(px(6.)).min_w(px(0.)).overflow_x_scroll().track_scroll(&self.tab_scroll);
+        if self.tab_shown.get() != Some(self.active) {
+            // before the first layout there's nothing to scroll: try again next frame
+            if self.tab_scroll.bounds_for_item(self.active).is_some() {
+                self.tab_shown.set(Some(self.active));
+                self.tab_scroll.scroll_to_item(self.active);
+            } else {
+                window.refresh();
+            }
+        }
+        let ui_font = gpui::font(SharedString::from(self.settings.ui_font_family.clone()));
+        // Room each tab gets: the bar less its buttons, shared out. Labels are cut to fit from
+        // the middle, so a narrow window still shows how each file name starts and ends.
+        let n = self.tabs.len().max(1);
+        let room = match self.tab_room.get() {
+            r if r > 0. => r,
+            // first frame: a guess from the window width; the next frame measures
+            _ => f32::from(window.viewport_size().width) - if self.is_markdown_tab(cx) { 520. } else { 410. },
+        };
+        // the active tab is served first, the others share the rest; below ~64px a name can't
+        // be read, so the strip scrolls instead
+        let active_w = (room / n as f32 - 6.).clamp(150., 220.).min(room.max(96.));
+        let slot = if n > 1 { ((room - active_w - 6.) / (n - 1) as f32 - 6.).clamp(64., 220.) } else { active_w };
+        let compact = slot < 120.;
+        let titles: Vec<(String, Option<PathBuf>)> = self.tabs.iter().map(|t| {
+            let d = &t.editor.read(cx).doc;
+            (doc_title(d), d.path.clone())
+        }).collect();
         for (ix, tab) in self.tabs.iter().enumerate() {
             let e = tab.editor.read(cx);
             let active = ix == self.active;
             let dirty = e.doc.is_dirty();
-            let name = doc_title(&e.doc);
+            let (title, path) = titles[ix].clone();
+            // two open files with one name: add the folder
+            let folder = path.as_ref().and_then(|p| p.parent()).and_then(|p| p.file_name()).map(|f| f.to_string_lossy().into_owned());
+            let twin = path.is_some() && titles.iter().enumerate().any(|(j, (t, _))| j != ix && *t == title);
+            let full = match (&folder, twin) {
+                (Some(f), true) => format!("{title} · {f}"),
+                _ => title.clone(),
+            };
+            let show_icon = active || !compact;
+            let show_close = active || !compact || dirty || self.hover_tab == Some(ix);
+            let width = if active { active_w } else { slot };
+            let extras = if show_close { 16. } else { 20. } + if show_icon { 23. } else { 0. } + if show_close { 28. } else { 0. };
+            let (name, text_w) = fit_tab_label(window, &ui_font, &full, width - extras);
+            // a short name takes only the room it needs
+            let width = (text_w + extras + 1.).min(width);
+            let where_ = path.as_ref().and_then(|p| p.parent()).map(|p| p.display().to_string()).unwrap_or_else(|| "Not saved yet".into());
             let ico = if e.lang == Lang::Markdown { "file-md" } else { "file-text" };
             tabs = tabs.child(
                 div()
@@ -2042,12 +2097,28 @@ impl Workspace {
                     .gap(px(8.))
                     .h(px(32.))
                     .pl(px(10.))
-                    .pr(px(6.))
+                    .pr(px(if show_close { 6. } else { 10. }))
                     .max_w(px(220.))
-                    // many tabs share the strip: each shrinks (name ellipsized) down to a
-                    // short stub instead of pushing the last tabs out of view
-                    .flex_shrink()
-                    .min_w(px(if active { 96. } else { 58. }))
+                    // many tabs share the strip: each shrinks to its share instead of
+                    // pushing the last tabs out of view
+                    .flex_none()
+                    .w(px(width))
+                    .on_hover(cx.listener(move |this, hovered: &bool, _, cx| {
+                        let next = if *hovered { Some(ix) } else if this.hover_tab == Some(ix) { None } else { this.hover_tab };
+                        if next != this.hover_tab {
+                            this.hover_tab = next;
+                            cx.notify();
+                        }
+                    }))
+                    // the full name and its folder (not over an open tab menu)
+                    .when(self.tab_menu.is_none(), |d| d.tooltip({
+                        let theme = t.clone();
+                        let (label, key): (SharedString, SharedString) = (full.clone().into(), where_.into());
+                        move |_, cx| {
+                            let (theme, label, key) = (theme.clone(), label.clone(), key.clone());
+                            cx.new(|_| Tip { label, key, theme }).into()
+                        }
+                    }))
                     .rounded(px(8.))
                     .text_size(px(14.))
                     .when(active, |d| d.bg(t.tab_bg).border_1().border_color(t.tab_border).text_color(t.text))
@@ -2055,7 +2126,7 @@ impl Workspace {
                     .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(ix, window, cx)))
                     // drag a tab along the strip to move it; the tab it's dropped on marks the
                     // side it will land on
-                    .on_drag(DraggedTab { ix, name: name.clone().into(), md: e.lang == Lang::Markdown, theme: t.clone() }, |d, _, _, cx| cx.new(|_| d.clone()))
+                    .on_drag(DraggedTab { ix, name: full.clone().into(), md: e.lang == Lang::Markdown, theme: t.clone() }, |d, _, _, cx| cx.new(|_| d.clone()))
                     .drag_over::<DraggedTab>({
                         let accent = t.accent;
                         move |s, d, _, _| {
@@ -2075,9 +2146,9 @@ impl Workspace {
                         this.tab_menu = Some((ix, ev.position));
                         cx.notify();
                     }))
-                    .child(div().flex_none().child(icon(ico, t.folder, 15.)))
+                    .when(show_icon, |d| d.child(div().flex_none().child(icon(ico, t.folder, 15.))))
                     .child(div().flex_1().min_w(px(0.)).overflow_hidden().whitespace_nowrap().text_ellipsis().child(SharedString::from(name)))
-                    .child(
+                    .when(show_close, |d| d.child(
                         div()
                             .id(("tab-close", ix))
                             .size(px(20.))
@@ -2097,7 +2168,7 @@ impl Workspace {
                             } else {
                                 icon("x", t.text_faint, 12.).into_any_element()
                             }),
-                    ),
+                    )),
             );
         }
         let maxed = window.is_maximized();
@@ -2139,11 +2210,11 @@ impl Workspace {
                 self.icon_button("sidebar-toggle", "panel-left", false)
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_sidebar(cx))),
             )
-            .child(tabs)
+            .child(tabs.relative().child(room_probe(self.tab_room.clone(), 0)))
             .child(self.icon_button("new-tab", "plus", false).on_click(cx.listener(|this, _: &ClickEvent, window, cx| this.new_tab(window, cx))))
             // keeps a strip to grab even when many tabs are open (the tabs shrink first)
             .child(
-                div().flex_1().min_w(px(48.)).h_full().when(cfg!(target_os = "macos"), |d| {
+                div().flex_1().min_w(px(48.)).h_full().relative().child(room_probe(self.tab_room.clone(), 1)).when(cfg!(target_os = "macos"), |d| {
                     d.on_mouse_down(gpui::MouseButton::Left, |e: &gpui::MouseDownEvent, window: &mut Window, _: &mut App| {
                         if e.click_count == 2 {
                             window.titlebar_double_click();
@@ -2330,6 +2401,9 @@ impl Workspace {
             return None;
         }
         let n = self.tabs.len();
+        let path = self.tabs[ix].editor.read(cx).doc.path.clone();
+        let saved = path.is_some();
+        let reveal = if cfg!(target_os = "macos") { "Show in Finder" } else { "Open file location" };
         let w = cx.weak_entity();
         let act = |f: fn(&mut Workspace, usize, &mut Window, &mut Context<Workspace>)| {
             let w = w.clone();
@@ -2344,6 +2418,33 @@ impl Workspace {
                 this.activate(ix, window, cx);
                 window.dispatch_action(Box::new(RenameFile), cx);
             })),
+            crate::menu::Entry::Separator,
+            crate::menu::item("folder-open", reveal, "", saved, {
+                let (w, p) = (w.clone(), path.clone());
+                move |_: &mut Window, cx: &mut App| {
+                    if let Some(p) = &p {
+                        cx.reveal_path(p);
+                    }
+                    w.update(cx, |this, cx| {
+                        this.tab_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }),
+            crate::menu::item("copy", "Copy path", "", saved, {
+                let (w, p) = (w.clone(), path.clone());
+                move |_: &mut Window, cx: &mut App| {
+                    if let Some(p) = &p {
+                        cx.write_to_clipboard(gpui::ClipboardItem::new_string(p.display().to_string()));
+                    }
+                    w.update(cx, |this, cx| {
+                        this.tab_menu = None;
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            }),
             crate::menu::Entry::Separator,
             crate::menu::item("tabs-x", "Close other tabs", "", n > 1, act(|this, ix, window, cx| this.close_other_tabs(ix, window, cx))),
             crate::menu::item("tabs-right", "Close tabs to the right", "", ix + 1 < n, act(|this, ix, window, cx| this.close_tabs_right(ix, window, cx))),
@@ -3760,6 +3861,56 @@ fn fetch_link(plan: peekmd_web::Plan) -> Result<peekmd_web::WebDoc, String> {
 /// "ctrl-shift-x" → "Ctrl+Shift+X" (or "⇧⌘X" on macOS)
 pub fn shortcut_label(key: &str) -> String {
     crate::keys::hint(key)
+}
+
+/// The widest form of `full` that fits in `width` pixels of tab text.
+fn fit_tab_label(window: &mut Window, font: &gpui::Font, full: &str, width: f32) -> (String, f32) {
+    let mut measure = |s: &str| {
+        let run = gpui::TextRun { len: s.len(), font: font.clone(), color: gpui::black(), background_color: None, underline: None, strikethrough: None };
+        // a little over the shaped width: drawn text rounds to whole pixels
+        f32::from(window.text_system().layout_line(s, px(14.), &[run], None).width) + 4.
+    };
+    let w = measure(full);
+    if w <= width {
+        return (full.to_string(), w);
+    }
+    // longest label that fits, by halving
+    let (mut lo, mut hi) = (3usize, full.chars().count());
+    while lo < hi {
+        let mid = (lo + hi + 1) / 2;
+        if measure(&crate::naming::fit_label(full, mid)) <= width { lo = mid } else { hi = mid - 1 }
+    }
+    let label = crate::naming::fit_label(full, lo);
+    let w = measure(&label);
+    (label, w)
+}
+
+thread_local! {
+    static ROOM: std::cell::Cell<[f32; 2]> = const { std::cell::Cell::new([0.; 2]) };
+}
+
+/// Measures the tab strip (part 0) and the drag strip after it (part 1) as they are laid out;
+/// their sum, less the drag strip's minimum, is the room the tabs may take next frame.
+fn room_probe(room: std::rc::Rc<std::cell::Cell<f32>>, part: usize) -> impl IntoElement {
+    gpui::canvas(
+        move |bounds, window, _| {
+            let mut parts = ROOM.with(|r| r.get());
+            parts[part] = f32::from(bounds.size.width);
+            ROOM.with(|r| r.set(parts));
+            if part == 1 {
+                let free = parts[0] + (parts[1] - 48.).max(0.);
+                if (free - room.get()).abs() > 1. {
+                    room.set(free);
+                    window.refresh();
+                }
+            }
+        },
+        |_, _, _, _| {},
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
 }
 
 /// A tab being dragged to a new place, drawn under the pointer while it moves.

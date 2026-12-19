@@ -144,7 +144,8 @@ pub enum EditorEvent {
     /// The user typed into a memory-mapped document: the workspace converts it to a rope.
     WantsEditable(String),
     FollowToggled,
-    /// An image or files were pasted into a plain untitled tab: it's Markdown from now on.
+    /// Formatted text, an image or files were pasted into a plain untitled tab: it's Markdown
+    /// from now on.
     BecameMarkdown,
 }
 
@@ -1037,7 +1038,8 @@ impl Editor {
                 }
             }
         }
-        // an untitled tab is plain text until an image or files are pasted into it
+        // an untitled tab is plain text until formatted text, an image or files are pasted
+        // into it: then it's Markdown
         let untitled = self.doc.path.is_none() && self.lang == Lang::Plain;
         if (self.lang == Lang::Markdown || untitled) && self.doc.is_editable() && self.paste_rich(untitled, cx) {
             return;
@@ -1080,7 +1082,7 @@ impl Editor {
     /// Paste into Markdown: formatted text as Markdown, an image as a file in `assets` and a
     /// link to it. False when plain text is the best there is.
     fn paste_rich(&mut self, untitled: bool, cx: &mut Context<Self>) -> bool {
-        let rich = crate::paste::read(self.doc.path.as_deref(), !untitled);
+        let rich = crate::paste::read(self.doc.path.as_deref());
         if untitled && !matches!(rich, crate::paste::Rich::Plain) {
             cx.emit(EditorEvent::BecameMarkdown);
         }
